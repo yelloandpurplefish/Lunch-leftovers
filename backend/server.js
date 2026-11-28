@@ -29,7 +29,7 @@ const technicianRoutes = require('./routes/technician');
 // 資料庫初始化
 const { initializeDatabase } = require('./config/seed');
 const { checkIndexesOnStartup } = require('./lib/indexCheck');
-const { createApiLimiter, createLoginLimiter } = require('./lib/rateLimit');
+const { createApiLimiter, createCredentialLimiters } = require('./lib/rateLimit');
 const { debugRoutesEnabled, parseTrustProxy } = require('./lib/runtimeFlags');
 
 const app = express();
@@ -44,22 +44,19 @@ if (trustProxy !== undefined) app.set('trust proxy', trustProxy);
 // 註：前端不使用任何內聯 script/onclick，因此 script-src 無需 'unsafe-inline'。
 //     style 也一樣：原本散在 HTML 裡的 6 個 style 屬性已搬進 style.css，
 //     因為 style-src 'self' 會讓 style 屬性被瀏覽器直接丟掉——跑版而且不報錯。
+// 前端只跟自己的後端講話：登入是自建的帳密＋JWT，沒有 Firebase SDK、沒有 Google 登入，
+// 所以 script 與連線都只允許 'self'（原本為 Firebase Auth 開的 gstatic、googleapis 已拿掉）。
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      // Firebase SDK 由 gstatic CDN 載入
-      scriptSrc: ["'self'", "https://www.gstatic.com"],
+      scriptSrc: ["'self'"],
       styleSrc: ["'self'"],
       imgSrc: ["'self'", "data:", "https:"],
-      // Firebase Auth 需連線 identitytoolkit / securetoken，source map 需 gstatic
-      connectSrc: [
-        "'self'",
-        "https://*.googleapis.com",
-        "https://identitytoolkit.googleapis.com",
-        "https://securetoken.googleapis.com",
-        "https://www.gstatic.com"
-      ],
+      connectSrc: ["'self'"],
+      formAction: ["'self'"],
+      baseUri: ["'self'"],
+      frameAncestors: ["'none'"],
       // 允許嵌入 YouTube 影片
       frameSrc: ["https://www.youtube.com", "https://www.youtube-nocookie.com"],
       fontSrc: ["'self'"],
@@ -104,13 +101,18 @@ if (process.env.NODE_ENV !== 'production') {
 
 // 解析 JSON
 // 學生拍餐盤要上傳照片（base64），預設的 100kb 會直接擋掉 —— 前端縮圖後
-// 約 100~400KB，base64 再膨脹約 1.37 倍，因此放寬到 8mb。
-app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '8mb' }));
+// 約 100~400KB，base64 再膨脹約 1.37 倍，因此**只有這一條**放寬到 8mb。
+// 其他路由（包括不用登入的登入、註冊）維持 100kb：不然任何人都能一直丟 8MB 的請求進來。
+app.use('/api/plate/scan', express.json({ limit: process.env.JSON_BODY_LIMIT || '8mb' }));
+app.use(express.json({ limit: '100kb' }));
 
 // API 速率限制：登入後以使用者計次，未登入以 IP 計次（細節見 lib/rateLimit.js）
 app.use('/api/', createApiLimiter());
-// 登入失敗另外依帳號計次：總量放寬後仍擋得住對單一帳號猜密碼
-app.use('/api/auth/login', createLoginLimiter());
+// 帳密錯誤另外依帳號計次。登入、家長註冊、驗證孩子帳密共用同一組計數器
+// （同一個實例掛在三條路由上），從註冊頁猜孩子的密碼也會被擋。
+const credentialLimiters = createCredentialLimiters();
+['/api/auth/login', '/api/auth/register', '/api/auth/verify-student']
+  .forEach((p) => app.use(p, ...credentialLimiters));
 
 // API 路由
 app.use('/api/auth', authRoutes);
@@ -170,13 +172,15 @@ app.use((err, req, res, next) => {
   if (err.type === 'entity.too.large') {
     return res.status(413).json({
       success: false,
-      message: '照片檔案太大，請降低解析度或壓縮後再上傳'
+      message: req.path === '/api/plate/scan' ? '照片檔案太大，請降低解析度或壓縮後再上傳' : '送出的資料太大'
     });
   }
-  console.error('伺服器錯誤:', err);
-  res.status(err.status || 500).json({
+  // JSON 格式錯誤之類的 4xx 照實說；5xx 不把內部錯誤訊息丟給前端
+  const status = err.status || err.statusCode || 500;
+  if (status >= 500) console.error('伺服器錯誤:', err);
+  res.status(status).json({
     success: false,
-    message: err.message || '伺服器內部錯誤'
+    message: status >= 500 ? '伺服器內部錯誤' : (err.expose ? err.message : '請求格式錯誤')
   });
 });
 

@@ -12,7 +12,7 @@
  */
 const { db, admin } = require('../config/firebase');
 const { COL, ROLES, COIN_HOLDER_ROLES } = require('../config/schema');
-const { classLabel, commitInChunks } = require('./roster');
+const { classLabel, canonicalClassName, commitInChunks, syncClassCopies } = require('./roster');
 const { ledgerEntry } = require('./coins');
 const { today } = require('./dates');
 
@@ -42,9 +42,30 @@ const who = (u) => `${u.displayName || u.id}${u.account ? `（${u.account}）` :
  */
 const CHECKS = [
   {
+    type: 'class_name_format',
+    label: '班名不是「年級＋兩位班號」的寫法',
+    why: '只填班號建的班（例如 3 年級填 2）存成「2」，英雄榜、跨班支援、家長畫面、秤的清單都只顯示一個「2」。'
+      + '修正會改成 302，並一起更新班上帳號與秤上的班名。',
+    find: ({ classes }) => [...classes.values()]
+      .filter((c) => canonicalClassName(c.grade, c.name) !== String(c.name || '').trim())
+      .map((c) => {
+        const want = canonicalClassName(c.grade, c.name);
+        const clash = [...classes.values()].find((o) => o.id !== c.id
+          && String(o.grade || '').trim() === String(c.grade || '').trim()
+          && canonicalClassName(o.grade, o.name) === want);
+        return clash
+          ? { text: `${c.id}「${c.name}」：改成 ${want} 會跟 ${clash.id} 重複，請先把兩個班合併成一個` }
+          : { text: `${c.id}：「${c.name}」→「${want}」`, classId: c.id, fix: { ref: c.ref, data: { name: want, updatedAt: serverTime() } } };
+      }),
+    // 班名改了之後，學生與秤身上的副本跟著改（不然 user_class_copy 會接著報）
+    after: async (items) => {
+      for (const i of items) if (i.classId) await syncClassCopies(i.classId);
+    },
+  },
+  {
     type: 'user_class_missing',
     label: '帳號的班級不存在',
-    why: '學生註冊、稱重、餐盤都靠 classId 找班級；班級被刪或打錯時，這些人在任何班的名冊上都看不到。',
+    why: '稱重、餐盤、班級名冊都靠 classId 找班級；班級被刪或打錯時，這些人在任何班的名冊上都看不到。',
     find: ({ users, classes }) => [...users.values()]
       .filter((u) => u.classId && !classes.has(u.classId) && u.role !== ROLES.ADMIN)
       .map((u) => ({ text: `${who(u)}：classId ${u.classId} 不存在（請到帳號編輯改班級）`, userId: u.id })),
@@ -52,7 +73,7 @@ const CHECKS = [
   {
     type: 'user_class_copy',
     label: '帳號上的年級／班名與班級不一致',
-    why: '帳號上存了一份年級與班名（註冊比對與畫面顯示用），改過班名後沒同步就會對不上。',
+    why: '帳號上存了一份年級與班名（畫面顯示與家長看孩子資料用），改過班名後沒同步就會對不上。',
     find: ({ users, classes }) => [...users.values()]
       .filter((u) => u.classId && classes.has(u.classId) && u.role !== ROLES.ADMIN)
       .filter((u) => {
@@ -100,7 +121,7 @@ const CHECKS = [
   {
     type: 'parent_link',
     label: '家長與學生的綁定只剩一邊',
-    why: '家長身上記著綁哪位學生、學生身上記著家長是誰；只剩一邊時，簽到加幣、註冊檢查會互相矛盾。',
+    why: '家長身上記著綁哪位學生、學生身上記著家長是誰；只剩一邊時，簽到加幣與「這位學生已綁定家長」的檢查會互相矛盾。',
     find: ({ users }) => {
       const out = [];
       for (const p of users.values()) {
@@ -169,6 +190,41 @@ const CHECKS = [
       .filter((u) => !COIN_HOLDER_ROLES.includes(u.role) && Number(u.esgCoin || 0) !== 0)
       .map((u) => ({ text: `${who(u)}（${u.role}）：餘額 ${u.esgCoin}（只列出，不自動清除）` })),
   },
+  {
+    type: 'seat_duplicate',
+    label: '同班有兩位在籍學生用同一個座號',
+    why: '名冊同步與管理員新增都會擋重複座號，這裡找的是更早留下的。座號重複時班級名冊與稱重清單會分不出是誰。',
+    find: ({ users, classes }) => {
+      const bySeat = new Map();
+      for (const u of users.values()) {
+        if (u.role !== ROLES.STUDENT || u.isActive === false || !u.classId || !u.seatNo) continue;
+        const k = `${u.classId}#${String(u.seatNo).trim()}`;
+        if (!bySeat.has(k)) bySeat.set(k, []);
+        bySeat.get(k).push(u);
+      }
+      return [...bySeat.entries()].filter(([, list]) => list.length > 1).map(([k, list]) => {
+        const c = classes.get(k.split('#')[0]);
+        return { text: `${c ? classLabel(c.grade, c.name) : k.split('#')[0]} ${k.split('#')[1]} 號：${list.map(who).join('、')}（請到帳號編輯改座號）` };
+      });
+    },
+  },
+  {
+    type: 'no_password',
+    label: '在用中的帳號沒有密碼（登不進來）',
+    why: '登入只有帳號密碼一種方式。以前名冊同步建的學生沒有密碼（當時預計改用 Google 登入）；'
+      + '請在試算表填上密碼後重新同步，或由管理員在帳號面板重設密碼。',
+    find: ({ users }) => [...users.values()]
+      .filter((u) => u.isActive !== false && !u.passwordHash)
+      .map((u) => ({ text: `${who(u)}（${u.role}）`, userId: u.id })),
+  },
+  {
+    type: 'legacy_google_auth',
+    label: '帳號上還留著 Google 登入的標記',
+    why: '系統不會改用 Google 登入，authProvider 欄位已經沒有作用，清掉免得以後被誤用。',
+    find: ({ users }) => [...users.values()]
+      .filter((u) => u.authProvider !== undefined)
+      .map((u) => ({ text: `${who(u)}：authProvider=${u.authProvider}，移除`, fix: { ref: u.ref, data: { authProvider: del() } } })),
+  },
 ];
 
 /** 執行全部檢查。 */
@@ -199,6 +255,7 @@ async function fix(type) {
     await batch.commit();
   }
   await commitInChunks(sets);
+  if (check.after) await check.after(items);
   return { type, fixed: items.length };
 }
 

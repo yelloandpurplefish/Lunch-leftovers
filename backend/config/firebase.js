@@ -79,10 +79,11 @@ function init() {
 const app = init();
 
 if (!app) {
-  module.exports = { admin: null, db: null, auth: null, ready: false };
+  module.exports = { admin: null, db: null, ready: false };
 } else {
   const db = admin.firestore();
   // 寫入時忽略 undefined 欄位，否則選填欄位（如未綁定家長）會讓整筆寫入失敗
   db.settings({ ignoreUndefinedProperties: true });
-  module.exports = { admin, db, auth: admin.auth(), ready: true };
+  // 不匯出 auth：登入是自建帳密＋JWT，沒有用 Firebase Authentication
+  module.exports = { admin, db, ready: true };
 }

@@ -77,9 +77,8 @@ curl http://localhost:3000/api/debug/firebase
 ```json
 {
   "success": true,
-  "message": "Firebase 連接測試完成",
-  "auth": { "success": true, "message": "Auth 連接正常" },
-  "firestore": { "success": true, "message": "Firestore 連接正常", "userCount": 0 },
+  "message": "Firestore 連接正常",
+  "firestore": { "success": true, "sampleCount": 1 },
   "projectId": "your-project-id"
 }
 ```
@@ -174,7 +173,7 @@ npm run seed
 - 測試帳號為共用憑證，僅供開發環境
 - 正式上線前請在 Firebase Console 刪除所有 `isTestAccount: true` 的帳號
 - 請勿將 `backend/.env` 提交到 Git（已在 `.gitignore` 中）
-- `/api/debug` 端點在 `NODE_ENV=production` 時自動禁用
+- `/api/debug` 只在連模擬器時開啟（`NODE_ENV=production` 一律關閉），現在只剩連線檢查
 
 ## 🧪 功能測試
 
@@ -193,31 +192,30 @@ curl http://localhost:3000/health
 }
 ```
 
-### 2. 使用者註冊
+### 2. 家長註冊（學生不開放自己註冊）
+
+學生帳號由名冊同步或管理員建立；註冊頁只給家長，要輸入孩子的學號＋密碼才能綁定。
 
 **測試步驟：**
 1. 在瀏覽器中打開 `http://localhost:3000`
-2. 點擊「註冊」標籤
-3. 填寫註冊表單：
-   - 顯示名稱：測試用戶
-   - Email：test@example.com
-   - 密碼：123456
-   - 確認密碼：123456
-4. 點擊「註冊」按鈕
+2. 點擊「家長註冊」標籤
+3. 填寫：家長姓名、Email、密碼（至少 8 字）、確認密碼、孩子的學號、孩子的密碼
+4. 可以先按「先確認是哪位孩子」，看到遮罩過的姓名（例如 王○明）
+5. 點擊「註冊」
 
 **預期結果：**
-- 成功註冊並自動登入
-- 顯示歡迎訊息
-- 用戶資料創建在 Firestore
+- 成功註冊並自動登入家長畫面
+- 孩子的學號或密碼錯 → 「孩子的學號或密碼不正確」（錯太多次會被暫時鎖住 15 分鐘）
+- 孩子已經綁定過家長 → 「這位學生已經綁定家長帳號」
 
 **API 測試：**
 ```bash
-curl -X POST http://localhost:3000/api/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{
-    "email": "test@example.com",
-    "password": "123456",
-    "displayName": "測試用戶"
+curl -X POST http://localhost:3000/api/auth/register   -H "Content-Type: application/json"   -d '{
+    "account": "parent@example.com",
+    "password": "（至少 8 字）",
+    "displayName": "測試家長",
+    "studentAccount": "（孩子的學號）",
+    "studentPassword": "（孩子的密碼）"
   }'
 ```
 
@@ -225,16 +223,13 @@ curl -X POST http://localhost:3000/api/auth/register \
 
 **測試步驟：**
 1. 登出（如果已登入）
-2. 點擊「登入」標籤
-3. 填寫登入表單：
-   - Email：test@example.com
-   - 密碼：123456
-4. 點擊「登入」按鈕
+2. 填寫登入表單：學生填學號、家長填註冊用的 Email，再填密碼
+3. 點擊「登入」按鈕
 
 **預期結果：**
-- 成功登入
-- 顯示歡迎訊息
-- 載入用戶資料
+- 成功登入並載入資料
+- 帳號不存在或密碼錯都只顯示「帳號或密碼錯誤」
+- 管理員重設這個帳號的密碼後，已登入的裝置在下一個請求就被登出
 
 ### 4. 完成光盤行動任務
 

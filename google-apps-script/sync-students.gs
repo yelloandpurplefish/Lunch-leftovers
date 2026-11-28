@@ -11,6 +11,14 @@
  * 這支程式就只需要一個唯讀的共用密鑰，外洩的後果僅限於「名冊被讀走」，
  * 不會變成「有人能寫進資料庫」。
  *
+ * ## 密碼欄：請把這張表當成機密文件
+ *
+ * 表上的「密碼」是學生的登入密碼（明碼）。因此：
+ *   · 試算表只分享給真的需要的人，**不要**開「知道連結的人都能檢視」
+ *   · SYNC_TOKEN 外洩＝全部學生的密碼外洩：用 32 字元以上的亂碼，懷疑外洩就換掉
+ *   · 後端只存雜湊，不存明碼；同步報告與錯誤訊息都不會出現密碼
+ *   · 下面的測試網址會在瀏覽器裡顯示密碼，不要在投影或共用的螢幕上開
+ *
  * ## 部署步驟
  *
  *  1. 開啟學生名冊試算表 → 擴充功能 → Apps Script
@@ -31,9 +39,15 @@
  * 第一列是標題列，欄位名稱必須與下面的 FIELDS 對得上（順序可以不同，
  * 多餘的欄位會被忽略）：
  *
- *   Gmail | 學號 | 班級 | 座號 | 姓名 | 性別 | 年齡 | 身高 | 體重
+ *   學號 | 密碼 | 班級 | 座號 | 姓名 | 性別 | 年齡 | 身高 | 體重 | Gmail（選填）
  *
+ * 學號就是學生的登入帳號（英文字母、數字與 . _ -）。
+ * 密碼至少 8 個字，不能和學號相同、不能是 12345678 這類好猜的；
+ * 只在新建帳號、或那一格跟上次同步不一樣時才會寫進帳號（等於重設密碼）。
+ * 已經有帳號的學生，密碼格可以留空（維持原密碼）。
+ * 密碼欄請設成「純文字」格式，免得 0 開頭的數字或日期被試算表改掉。
  * 身高單位是公分、體重是公斤。BMI 不必放在試算表裡，由後端計算後存入資料庫。
+ * Gmail 只是聯絡資料（選填，整欄可以沒有），不是登入帳號。
  *
  * ## 測試
  *
@@ -46,6 +60,7 @@
 var FIELDS = {
   'Gmail': 'gmail',
   '學號': 'studentNo',
+  '密碼': 'password',
   '班級': 'className',
   '座號': 'seatNo',
   '姓名': 'displayName',
@@ -54,6 +69,9 @@ var FIELDS = {
   '身高': 'heightCm',
   '體重': 'weightKg'
 };
+
+/** 可以整欄沒有的欄位。 */
+var OPTIONAL = { 'Gmail': true };
 
 /** 名冊所在的工作表。留空就用第一個工作表。 */
 var SHEET_NAME = '';
@@ -103,7 +121,10 @@ function readRoster(limit) {
   var sheet = SHEET_NAME ? ss.getSheetByName(SHEET_NAME) : ss.getSheets()[0];
   if (!sheet) throw new Error('找不到工作表：' + SHEET_NAME);
 
-  var values = sheet.getDataRange().getValues();
+  var range = sheet.getDataRange();
+  var values = range.getValues();
+  // 密碼照畫面上看到的字取：getValues() 會把 0123 變成 123、把像日期的字變成 Date 物件
+  var shown = range.getDisplayValues();
   if (values.length < 2) return [];
 
   // 標題列 → 欄位索引
@@ -116,7 +137,7 @@ function readRoster(limit) {
 
   var missing = [];
   for (var title2 in FIELDS) {
-    if (colOf[FIELDS[title2]] === undefined) missing.push(title2);
+    if (colOf[FIELDS[title2]] === undefined && !OPTIONAL[title2]) missing.push(title2);
   }
   if (missing.length) {
     throw new Error('試算表缺少欄位：' + missing.join('、'));
@@ -135,8 +156,9 @@ function readRoster(limit) {
 
     out.push({
       rowNumber: r + 1,          // 試算表上看到的列號，方便對照修正
-      gmail: text(row[colOf.gmail]),
+      gmail: colOf.gmail === undefined ? '' : text(row[colOf.gmail]),
       studentNo: text(row[colOf.studentNo]),
+      password: String(shown[r][colOf.password] || '').trim(),
       className: text(row[colOf.className]),
       seatNo: text(row[colOf.seatNo]),
       displayName: text(row[colOf.displayName]),
@@ -181,5 +203,10 @@ function json(obj, status) {
 function testReadRoster() {
   var rows = readRoster(3);
   Logger.log('讀到 ' + rows.length + ' 筆');
-  Logger.log(JSON.stringify(rows, null, 2));
+  // 執行記錄所有編輯者都看得到：密碼只顯示有沒有填
+  Logger.log(JSON.stringify(rows.map(function (r) {
+    var copy = JSON.parse(JSON.stringify(r));
+    copy.password = r.password ? '（已填）' : '（空白）';
+    return copy;
+  }), null, 2));
 }

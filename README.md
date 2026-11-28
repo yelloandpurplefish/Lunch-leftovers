@@ -84,8 +84,14 @@ food-guardian/
 
 ## ✨ 主要功能
 
-### 🔐 使用者認證
-- 帳號（或 Email）＋密碼註冊和登入，後端簽發 JWT
+### 🔐 使用者認證（自建帳密，不使用 Google／Firebase 登入）
+- **學生不能自己註冊**：帳號由 Google 試算表名冊同步建立（學號＝帳號，密碼來自表上的「密碼」欄），
+  或由管理員新增。表上的密碼只在新建帳號、或那一格有改時才寫入
+- **家長自助註冊**：Email 當帳號，輸入孩子的學號＋密碼才能綁定（一位學生一位家長）
+- 老師、技術員、管理員由管理員建立
+- 沒有忘記密碼、也不能自己改密碼：學生由試算表或管理員重設，其他人由管理員重設；
+  重設後該帳號所有裝置上的登入都會失效
+- 密碼至少 8 字，不能和帳號相同、不能是 12345678 這類好猜的
 - 重新整理頁面直接回到 App；登入過期或帳號被停用時自動回登入頁
 - 右上角顯示登入者、身分、資料更新時間、⟳ 手動更新與登出
 
@@ -140,7 +146,7 @@ food-guardian/
 集合名稱的唯一來源是 `backend/config/schema.js` 的 `COL`。主要的：
 
 - `users` - 帳號、角色、班級、`esgCoin`（唯一的幣別）
-- `account_index` - 帳號／Email → userId（登入查詢與唯一性）
+- `account_index` - 帳號 → userId（登入只查這張表，也是帳號不重複的鎖）
 - `classes` - 班級、導師、午餐長（`lunchLeaderUserId`）
 - `plate_scans` - 學生每天一筆的餐盤結果（含這筆發了多少幣）
 - `meal_sessions`、`dish_leftovers` - 全班稱重紀錄
@@ -154,7 +160,8 @@ food-guardian/
 leaderboard、support、stats、task、admin、tech、device）。秤的端點見 `DEVICE_API.md`。
 
 常用的幾個：
-- `POST /api/auth/login` - 登入，回傳 JWT（只含 uid；角色每個請求都從 `users` 重讀）
+- `POST /api/auth/login` - 登入，回傳 JWT（只含 uid 與 tokenVersion；角色每個請求都從 `users` 重讀）
+- `POST /api/auth/register`、`POST /api/auth/verify-student` - 家長註冊、先確認孩子帳密（學生不開放註冊）
 - `GET /api/user/profile` - 自己的資料（唯讀；前端每 60 秒自動更新時會呼叫）
 - `GET /api/plate/today`、`POST /api/plate/scan` - 今日午餐：看結果、拍餐盤
 - `GET /api/record/weigh-queue`、`POST /api/record/weigh` - 全班稱重
@@ -162,10 +169,14 @@ leaderboard、support、stats、task、admin、tech、device）。秤的端點�
 
 ## 🛡️ 安全性
 
-- 帳號密碼登入（bcrypt），後端簽 JWT；停用或改角色在下一個請求就生效
-- 所有資料操作都經後端，瀏覽器沒有資料庫憑證
-- Helmet 安全標頭、CORS 限制來源
-- 速率限制：登入後依使用者、未登入依 IP；登入失敗依「帳號＋IP」計次
+- 帳號密碼登入（bcrypt），後端簽 JWT（固定 HS256）；停用或改角色在下一個請求就生效，
+  重設密碼時 `tokenVersion` +1，舊的登入全部失效
+- `JWT_SECRET` 沒設、太短或還是範例字串時拒絕啟動（只有連模擬器時放行）
+- 帳號不存在與密碼錯誤回同一句話、花一樣的時間；停用的帳號要密碼對了才告知
+- 速率限制：登入後依使用者、未登入依 IP；帳密錯誤另外依「帳號＋IP」與「帳號」計次，
+  登入、家長註冊、驗證孩子帳密共用額度
+- 所有資料操作都經後端，瀏覽器沒有資料庫憑證；密碼雜湊不會出現在任何 API 回應
+- Helmet 安全標頭（CSP 只允許自己的網域）、CORS 限制來源；只有拍餐盤接受大的 JSON（8MB），其餘 100KB
 
 ## 🧪 測試
 
@@ -174,10 +185,11 @@ leaderboard、support、stats、task、admin、tech、device）。秤的端點�
 2. 設置後端環境變數
 3. 啟動後端服務器
 4. 訪問 `http://localhost:3000`
-5. 測試註冊、登入、拍餐盤等功能
+5. 測試登入、家長註冊、拍餐盤等功能
 
 ### 功能測試清單
-- [ ] 註冊新使用者
+- [ ] 名冊同步建立學生帳號，學生用學號＋表上的密碼登入
+- [ ] 家長用孩子的學號＋密碼註冊綁定
 - [ ] 使用者登入/登出（登出後畫面只剩登入區）
 - [ ] 學生拍餐盤、看到回饋與 ESG 幣
 - [ ] 午餐長完成全班稱重紀錄

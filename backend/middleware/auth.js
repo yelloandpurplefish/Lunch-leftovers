@@ -1,26 +1,17 @@
 /**
  * 驗證與授權。
  *
- * 與原版的差異（安全性）：
- *  1. **每次請求都從資料庫讀使用者**，角色與啟用狀態以 DB 為準。
- *     原版直接信任 JWT 裡的 role，改角色或停權後舊 token 仍然暢行無阻。
+ *  1. **每次請求都從資料庫讀使用者**，角色與啟用狀態以 DB 為準
+ *     （改角色、停權立刻生效，不必等 token 過期）。
  *  2. `isActive=false` 一律擋下。
- *  3. 正式環境沒設 JWT_SECRET 直接拒絕啟動（原本會退回寫死的預設值，等於無密鑰）。
- *  4. 統一用 `requireRole()` 描述權限，路由一眼看得出誰能打。
+ *  3. token 的版本（ver）要等於使用者的 tokenVersion。改密碼（管理員重設、
+ *     試算表密碼改了）時 tokenVersion +1，所有裝置上的舊登入一起失效。
+ *  4. 密鑰與簽章規則在 lib/authToken.js（沒設 JWT_SECRET 只有模擬器能啟動）。
+ *  5. 統一用 `requireRole()` 描述權限，路由一眼看得出誰能打。
  */
-const jwt = require('jsonwebtoken');
 const { db } = require('../config/firebase');
 const { COL, ROLES } = require('../config/schema');
-
-const JWT_SECRET = process.env.JWT_SECRET || 'lunch-leftovers-default-secret-please-change';
-const IS_PROD = process.env.NODE_ENV === 'production';
-
-if (!process.env.JWT_SECRET) {
-  if (IS_PROD) {
-    throw new Error('正式環境必須設定 JWT_SECRET（目前未設定，拒絕啟動）');
-  }
-  console.warn('⚠️  JWT_SECRET 未設定，使用開發預設值。部署前務必設定。');
-}
+const authToken = require('../lib/authToken');
 
 const fail = (res, status, message) => res.status(status).json({ success: false, message });
 
@@ -35,12 +26,8 @@ async function authenticate(req, res, next) {
       return fail(res, 401, '未提供認證 Token');
     }
 
-    let decoded;
-    try {
-      decoded = jwt.verify(header.slice(7).trim(), JWT_SECRET);
-    } catch (err) {
-      return fail(res, 401, 'Token 無效或已過期');
-    }
+    const decoded = authToken.verify(header.slice(7).trim());
+    if (!decoded) return fail(res, 401, 'Token 無效或已過期');
 
     const snap = await db.collection(COL.users).doc(decoded.uid).get();
     if (!snap.exists) {
@@ -49,6 +36,10 @@ async function authenticate(req, res, next) {
     const u = snap.data();
     if (u.isActive === false) {
       return fail(res, 403, '此帳號已被停用');
+    }
+    // 密碼被重設過：這張 token 是舊密碼時代簽的，不再有效
+    if (decoded.ver !== Number(u.tokenVersion || 0)) {
+      return fail(res, 401, '密碼已變更，請重新登入');
     }
 
     req.user = {
@@ -78,12 +69,8 @@ async function authenticate(req, res, next) {
  * 給速率限制用（以使用者而不是 IP 計次），**不能**拿來做授權——授權一律走 authenticate。
  */
 function uidFromToken(token) {
-  try {
-    const decoded = jwt.verify(String(token || ''), JWT_SECRET);
-    return decoded && decoded.uid ? String(decoded.uid) : null;
-  } catch (_) {
-    return null;
-  }
+  const decoded = authToken.verify(token);
+  return decoded ? decoded.uid : null;
 }
 
 /** 限定角色。管理員永遠通行。*/

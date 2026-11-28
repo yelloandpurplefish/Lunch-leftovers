@@ -13,6 +13,7 @@ const { today, isYmd, daysAgo } = require('../lib/dates');
 const { applyInTx } = require('../lib/coins');
 const plates = require('../lib/plates');
 const { recentOf, summarizeRecent } = require('./plateController');
+const { classLabel } = require('../lib/roster');
 
 const serverTime = () => admin.firestore.FieldValue.serverTimestamp();
 const bad = (res, status, message, extra = {}) => res.status(status).json({ success: false, message, ...extra });
@@ -172,6 +173,7 @@ const getChildStatus = async (req, res) => {
         displayName: student.displayName,
         grade: student.grade,
         className: student.className,
+        classLabel: student.className ? classLabel(student.grade, student.className) : null,
         seatNo: student.seatNo,
         coins: { ESG: Number(student.esgCoin || 0) },
       },

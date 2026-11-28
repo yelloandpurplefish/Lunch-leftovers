@@ -397,7 +397,7 @@ function renderClassDetail(d) {
                     <label>帳號 <input type="text" id="addStudentAccount" placeholder="例如 stu302-05"></label>
                     <label>姓名 <input type="text" id="addStudentName"></label>
                     <label>座號 <input type="text" id="addStudentSeat" placeholder="05"></label>
-                    <label>密碼 <input type="text" id="addStudentPassword" placeholder="至少 6 個字元"></label>
+                    <label>密碼 <input type="text" id="addStudentPassword" placeholder="至少 8 個字元" autocomplete="off" maxlength="64"></label>
                     <button data-action="addStudentToClass">建立</button>
                 </div>
             </details>
@@ -853,9 +853,10 @@ function renderUserDrawer(d) {
                 <button class="small" data-action="saveUserBasics">儲存</button>
             </div>
             <div class="inline-form">
-                <label class="grow">新密碼 <input type="text" id="editUserPassword" placeholder="至少 6 個字元"></label>
+                <label class="grow">新密碼 <input type="text" id="editUserPassword" placeholder="至少 8 個字元" autocomplete="off" maxlength="64"></label>
                 <button class="secondary-btn small" data-action="resetUserPassword">重設密碼</button>
             </div>
+            <p class="field-hint">${passwordStatus(d.password)}</p>
             <div class="card-actions">
                 <button class="secondary-btn small" data-action="toggleDrawerUserActive" data-active="${u.isActive ? 'false' : 'true'}">${u.isActive ? '停用帳號' : '啟用帳號'}</button>
                 <button class="danger-btn small" data-action="deleteDrawerUser">刪除帳號</button>
@@ -879,10 +880,25 @@ async function saveUserBasics() {
     }
 }
 
+/** 帳號面板上的密碼狀態：有沒有密碼、最近一次是誰設的（雜湊本身不會傳到前端）。 */
+function passwordStatus(p) {
+    if (!p) return '';
+    if (!p.set) return '⚠️ 這個帳號沒有密碼，登不進來。學生可以在試算表填密碼後同步，或直接在這裡設定。';
+    const by = { sheet: '試算表名冊同步', admin: '管理員' }[p.by] || '建立帳號時';
+    return `密碼由${by}設定${p.at ? '（' + new Date(p.at).toLocaleString('zh-TW') + '）' : ''}。`
+        + '重設後，這個帳號在所有裝置上的登入都會登出。'
+        + (p.by === 'sheet' ? '試算表上的密碼格沒改的話，下次同步不會蓋掉這裡設的密碼。' : '');
+}
+
 async function resetUserPassword() {
     const password = $id('editUserPassword').value || '';
-    if (password.length < 6) return notify('密碼至少需要 6 個字元', false);
-    if (await adminCall('PATCH', drawerUrl(), { password })) $id('editUserPassword').value = '';
+    if (password.length < 8) return notify('密碼至少需要 8 個字元', false);
+    if (await adminCall('PATCH', drawerUrl(), { password })) {
+        $id('editUserPassword').value = '';
+        // 重設的是自己：這張登入已經失效，下一個請求會帶回登入畫面
+        if (currentUser && adminState.drawerUserId === currentUser.uid) return;
+        await loadUserDrawer();
+    }
 }
 
 async function toggleDrawerUserActive(el) {

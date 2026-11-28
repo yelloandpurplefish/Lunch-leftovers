@@ -22,6 +22,8 @@
 const { db } = require('../config/firebase');
 const { COL, SUPPORT } = require('../config/schema');
 const { today, isYmd } = require('../lib/dates');
+const { targetClassId } = require('../middleware/auth');
+const { classLabel } = require('../lib/roster');
 
 const bad = (res, status, message) => res.status(status).json({ success: false, message });
 
@@ -45,6 +47,7 @@ function toOffer(o) {
     classId: o.classId,
     className: o.className,
     grade: o.grade,
+    classLabel: classLabel(o.grade, o.className || o.classId),
     leftoverG,
     remainingPct: Math.round(ratio * 100),
     shortage: ratio < SUPPORT.shortageRatio,
@@ -80,7 +83,9 @@ async function schoolDishesByDish(schoolId, date) {
  */
 const getDishStatus = async (req, res) => {
   try {
-    const classId = String(req.query.classId || req.user.classId || '');
+    // 只有管理員能指定別班；其他人一律是自己的班
+    const classId = targetClassId(req);
+    if (classId === null) return bad(res, 403, '只能看自己班級');
     if (!classId) return bad(res, 400, '此帳號尚未編入班級');
     const date = isYmd(req.query.date) ? req.query.date : today();
 
@@ -166,7 +171,9 @@ const getDishStatus = async (req, res) => {
  */
 const getDishAcrossClasses = async (req, res) => {
   try {
-    const classId = String(req.query.classId || req.user.classId || '');
+    // 只有管理員能指定別班；其他人一律是自己的班
+    const classId = targetClassId(req);
+    if (classId === null) return bad(res, 403, '只能看自己班級');
     if (!classId) return bad(res, 400, '此帳號尚未編入班級');
     const date = isYmd(req.query.date) ? req.query.date : today();
     const { dishId } = req.params;

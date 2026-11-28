@@ -1,25 +1,30 @@
 /**
  * 學生名冊同步：抓 Google 試算表（經 Apps Script）→ 驗證 → 算 BMI → 寫入 users。
  *
- * ## 身分的錨點是 Gmail，不是學號
+ * ## 身分的錨點是學號（＝登入帳號）
  *
- * 這套系統之後會全面改用 Google 登入，屆時使用者的身分由 Google 帳號決定。
- * 所以比對既有學生一律用 **Gmail**：學號會因為轉學、重新編班而變，
- * Gmail 不會。學號仍然存進 `account`（現有的帳號登入路徑要用），
- * 但它不是判斷「這是不是同一個人」的依據。
+ * 登入是自建的帳密：學生用學號登入，密碼來自表上的「密碼」欄。
+ * 所以比對既有學生一律用**學號**（查登入索引），不用 Gmail——
+ * Gmail 沒有經過驗證，以前以 Gmail 認人時，任何人只要先註冊一個帳號、
+ * Email 填成某位同學的 Gmail，同步就會把那位同學的姓名、班級、身高體重寫進他的帳號。
+ * Gmail 現在是選填的聯絡資料，只拿來偵測「學號是不是改過」（見 adminController）。
  *
- * 同步建立的帳號**沒有密碼**，因此目前無法用帳密登入——這是預期的，
- * Google 登入上線後它們才會真正可用。login 已經會擋掉沒有 passwordHash
- * 的帳號（回 401），不會因此出錯。
+ * ## 密碼
+ *
+ * 表上的密碼只在兩種時候寫進帳號：新建帳號，或表上那一格跟上次同步時不一樣
+ * （用 HMAC 指紋比對，見 lib/credentials.js）。管理員在面板重設過的，
+ * 只要表上那格沒動，就不會被蓋回去。密碼不會出現在同步報告、錯誤訊息或紀錄裡。
  *
  * ## 不碰的東西
  *
- * 幣、角色、密碼、以及「試算表裡沒有的學生」一律不動。
+ * 幣、角色、以及「試算表裡沒有的學生」一律不動。
  * 同步只覆寫明確來自試算表的欄位，其餘保持原樣——
  * 匯出不完整或篩選錯誤時才不會誤傷。
  */
 const { db } = require('../config/firebase');
-const { COL, ROLES, COIN_HOLDER_ROLES } = require('../config/schema');
+const { COL } = require('../config/schema');
+const credentials = require('./credentials');
+const { canonicalClassName } = require('./roster');
 
 const SHEET_URL = process.env.STUDENT_SHEET_URL || '';
 const SHEET_TOKEN = process.env.STUDENT_SHEET_TOKEN || '';
@@ -142,15 +147,24 @@ function validateRow(row) {
   const displayName = norm(row.displayName);
   const className = norm(row.className);
   const seatNo = norm(row.seatNo);
+  const password = norm(row.password);
 
-  if (!gmail) return { ok: false, reason: '缺少 Gmail' };
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gmail)) return { ok: false, reason: `Gmail 格式不正確：${gmail}` };
   if (!studentNo) return { ok: false, reason: '缺少學號' };
+  if (credentials.checkAccount(studentNo)) {
+    return { ok: false, reason: `學號「${studentNo}」不能當登入帳號（只能用英文字母、數字與 . _ -）` };
+  }
+  if (gmail && !credentials.isEmail(gmail)) return { ok: false, reason: `Gmail 格式不正確：${gmail}` };
   if (!displayName) return { ok: false, reason: '缺少姓名' };
+  if (displayName.length > 40) return { ok: false, reason: '姓名超過 40 個字' };
   if (!className) return { ok: false, reason: '缺少班級' };
   if (!seatNo) return { ok: false, reason: '缺少座號' };
+  // 錯誤訊息只說哪裡不合規則，絕不帶出密碼本身
+  if (password) {
+    const pwError = credentials.checkPassword(password, { account: studentNo });
+    if (pwError) return { ok: false, reason: `密碼不符合規則：${pwError}` };
+  }
 
-  const out = { gmail, studentNo, displayName, className, seatNo, gender: norm(row.gender) };
+  const out = { gmail: gmail || null, studentNo, displayName, className, seatNo, gender: norm(row.gender), password: password || null };
 
   // 身高體重缺一就不算 BMI，但其餘欄位照樣同步——
   // 名冊本身有用，不該因為沒量身高就整列丟掉。
@@ -173,13 +187,16 @@ function validateRow(row) {
   return { ok: true, value: out };
 }
 
-/** 班名 → 班級。試算表只有「班級」沒有「年級」，所以用班名查。 */
+/**
+ * 班名 → 班級。試算表只有「班級」沒有「年級」，所以用班名查。
+ * 用標準寫法（年級＋兩位班號）當鍵：表上寫 302，就算資料庫裡是還沒修正的舊班名「2」也對得到。
+ */
 async function loadClassesByName() {
   const snap = await db.collection(COL.classes).get();
   const byName = new Map();
   snap.docs.forEach((d) => {
     const c = d.data();
-    const name = norm(c.name);
+    const name = canonicalClassName(c.grade, c.name);
     if (!name) return;
     if (!byName.has(name)) byName.set(name, []);
     byName.get(name).push({ id: d.id, ...c });
@@ -188,27 +205,32 @@ async function loadClassesByName() {
 }
 
 /**
- * 一次撈完所有使用者再比對，避免每列查一次。
+ * 一次撈完所有使用者與登入索引再比對，避免每列查一次。
  *
- * 除了 Gmail 索引之外也回傳完整清單：「資料庫有、試算表沒有」的報告
- * 必須涵蓋**沒有 email 的學生**（例如管理員手動建立的），
- * 否則那些人會從報告裡消失，而他們正是最需要被看到的。
+ *   indexOwner   小寫帳號 → userId（登入索引，認人的依據）
+ *   byStudentNo  小寫學號 → 學生（帳號不是學號的舊學生，例如管理員手動建的）
+ *   byEmail      小寫 Gmail → 使用者（只拿來偵測學號改過，不拿來認人）
+ *   all          完整清單：「資料庫有、試算表沒有」的報告要涵蓋每一位學生
  */
 async function loadUsers() {
-  const snap = await db.collection(COL.users).get();
+  const [snap, idxSnap] = await Promise.all([
+    db.collection(COL.users).get(),
+    db.collection(COL.accountIndex).get(),
+  ]);
+  const byId = new Map();
   const byEmail = new Map();
-  const accounts = new Set();
+  const byStudentNo = new Map();
   const all = [];
+  const push = (map, k, u) => { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(u); };
   snap.docs.forEach((d) => {
-    const u = { id: d.id, ...d.data() };
+    const u = { id: d.id, ref: d.ref, ...d.data() };
     all.push(u);
-    if (u.account) accounts.add(lower(u.account));
-    const e = lower(u.email);
-    if (!e) return;
-    if (!byEmail.has(e)) byEmail.set(e, []);
-    byEmail.get(e).push(u);
+    byId.set(u.id, u);
+    push(byEmail, lower(u.email), u);
+    if (u.role === 'student') push(byStudentNo, lower(u.studentNo), u);
   });
-  return { byEmail, accounts, all };
+  const indexOwner = new Map(idxSnap.docs.map((d) => [d.id, d.data().userId]));
+  return { byId, byEmail, byStudentNo, indexOwner, all };
 }
 
 module.exports = {

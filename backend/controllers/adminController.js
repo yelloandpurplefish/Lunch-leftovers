@@ -7,6 +7,8 @@
 const { db, admin } = require('../config/firebase');
 const { COL, ROLES, MENU_SLOTS, SLOT_LABEL, DEVICE, TUNABLE_DEFAULTS } = require('../config/schema');
 const { createUserWithAccount } = require('./authController');
+const credentials = require('../lib/credentials');
+const { commitInChunks, classLabel } = require('../lib/roster');
 const { getSettings, saveSettings } = require('../lib/settings');
 const sheet = require('../lib/studentSheet');
 const menu = require('../lib/menuSheet');
@@ -65,6 +67,13 @@ const updateCoinRules = async (req, res) => {
 
 // ── 學生名冊同步（Google 試算表 → Firestore）────────────────────────
 
+/** 同步報告裡「變動欄位」的顯示名稱。 */
+const FIELD_LABEL = {
+  email: 'Gmail', displayName: '姓名', studentNo: '學號', classId: '班級', grade: '年級', className: '班名',
+  seatNo: '座號', gender: '性別', age: '年齡', heightCm: '身高', weightKg: '體重', bmi: 'BMI',
+};
+const ROLE_NAME = { student: '學生', parent: '家長', teacher: '老師', technician: '技術員', admin: '管理員' };
+
 /**
  * POST /api/admin/sync/students
  * body: { dryRun?: boolean }
@@ -73,7 +82,12 @@ const updateCoinRules = async (req, res) => {
  * 帶 dryRun 則只回報「會發生什麼」，不動資料庫——
  * 第一次接上試算表時應該先跑一次 dryRun 確認欄位對得上。
  *
- * 不碰的東西：幣、角色、密碼，以及試算表裡沒有的學生（只列出來）。
+ * 認人用學號（＝登入帳號），見 lib/studentSheet.js 檔頭。分三輪：
+ *   1. 驗證每一列、找出對應的既有帳號（或判定要新建）
+ *   2. 座號衝突：表內重複、或撞到「不在這張表上」的在籍學生
+ *   3. 寫入：新建（含密碼）、更新（只改有變的欄位；表上密碼改了才重設密碼）
+ *
+ * 不碰的東西：幣、角色，以及試算表裡沒有的學生（只列出來）。
  */
 const syncStudents = async (req, res) => {
   try {
@@ -88,105 +102,176 @@ const syncStudents = async (req, res) => {
       return bad(res, 400,
         `試算表有 ${roster.students.length} 列，超過單次上限 ${sheet.MAX_ROWS} 列`);
     }
+    const report = await planAndApplyRoster(roster.students, { dryRun });
+    return res.status(200).json({
+      success: true,
+      dryRun,
+      message: (dryRun ? '試算完成：會' : '同步完成：')
+        + `新增 ${report.summary.created}、更新 ${report.summary.updated}、未變 ${report.summary.unchanged}`
+        + (report.summary.passwordSet ? `，${dryRun ? '會' : '已'}設定 ${report.summary.passwordSet} 組密碼` : ''),
+      source: { sheet: roster.sheet, exportedAt: roster.exportedAt, rows: roster.students.length },
+      ...report,
+    });
+  } catch (error) {
+    console.error('學生名冊同步失敗:', error);
+    return bad(res, error.status || 500, error.message || '學生名冊同步失敗');
+  }
+};
 
-    const [classesByName, { byEmail, accounts, all: allUsers }] = await Promise.all([
-      sheet.loadClassesByName(),
-      sheet.loadUsers(),
-    ]);
+/**
+ * 名冊 → 帳號。抽出來是為了能不經試算表、直接拿一份列表測（測試用）。
+ * @param {object[]} rows 試算表的列（Apps Script 回傳的 students）
+ */
+async function planAndApplyRoster(rows, { dryRun }) {
+  const [classesByName, users] = await Promise.all([sheet.loadClassesByName(), sheet.loadUsers()]);
+  const { byId, byEmail, byStudentNo, indexOwner, all: allUsers } = users;
+  const classById = new Map([...classesByName.values()].flat().map((c) => [c.id, c]));
 
-    const created = [];
-    const updated = [];
-    const unchanged = [];
-    const errors = [];
-    const seenEmails = new Set();
-    const takenAccounts = new Set(accounts);
+  const created = [];
+  const updated = [];
+  const unchanged = [];
+  const errors = [];
+  const noPassword = [];
+  const fail = (row, name, reason) => errors.push({ row: row.rowNumber, name: name || sheet.norm(row.displayName), reason });
 
-    for (const row of roster.students) {
-      const where = `第 ${row.rowNumber} 列`;
-      const v = sheet.validateRow(row);
-      if (!v.ok) {
-        errors.push({ row: row.rowNumber, name: sheet.norm(row.displayName), reason: v.reason });
+  // 這張表上所有的學號：用來判斷「同一個 Gmail 的另一位學生」是不是也在表上（兄弟姊妹共用 Gmail）
+  const sheetNos = new Set(rows.map((r) => sheet.lower(r.studentNo)).filter(Boolean));
+
+  // ── 第一輪：驗證與比對 ──
+  const plan = [];
+  const seenNos = new Set();
+  const matchedIds = new Set();
+  for (const row of rows) {
+    const v = sheet.validateRow(row);
+    if (!v.ok) { fail(row, null, v.reason); continue; }
+    const s = v.value;
+    const no = s.studentNo.toLowerCase();
+
+    if (seenNos.has(no)) { fail(row, s.displayName, `學號在表中重複：${s.studentNo}`); continue; }
+    seenNos.add(no);
+
+    const matches = classesByName.get(s.className) || [];
+    if (matches.length === 0) { fail(row, s.displayName, `查無「${s.className}」班，請先在上方新增班級`); continue; }
+    if (matches.length > 1) {
+      fail(row, s.displayName, `有多個班名為「${s.className}」的班級（${matches.map((m) => m.grade + '年').join('、')}），無法判斷`);
+      continue;
+    }
+    const klass = matches[0];
+
+    // 認人：學號的登入索引 → 帳號不是學號、但學號欄相同的舊學生
+    let existing = null;
+    const ownerId = indexOwner.get(no);
+    if (ownerId) {
+      const owner = byId.get(ownerId);
+      if (!owner) { fail(row, s.displayName, `學號 ${s.studentNo} 的登入索引指向不存在的帳號，請先到「資料檢查」修正`); continue; }
+      if (owner.role !== ROLES.STUDENT) {
+        fail(row, s.displayName, `學號 ${s.studentNo} 已經是「${ROLE_NAME[owner.role] || owner.role}」帳號的登入帳號，同步不會改動非學生帳號`);
         continue;
       }
-      const s = v.value;
+      existing = owner;
+    } else {
+      const same = byStudentNo.get(no) || [];
+      if (same.length > 1) { fail(row, s.displayName, `資料庫有 ${same.length} 位學生的學號都是 ${s.studentNo}，請先人工處理`); continue; }
+      existing = same[0] || null;
+    }
+    if (existing && matchedIds.has(existing.id)) { fail(row, s.displayName, '和表上另一列對到同一個帳號，請檢查學號'); continue; }
 
-      // 同一張表裡重複的 Gmail 是資料錯誤，不是「要更新兩次」
-      if (seenEmails.has(s.gmail)) {
-        errors.push({ row: row.rowNumber, name: s.displayName, reason: `Gmail 在表中重複：${s.gmail}` });
+    // 學號改過？同一個 Gmail 的學生還在，但他的學號不在這張表上 → 新建會變成同一個人兩個帳號
+    if (!existing && s.gmail) {
+      const other = (byEmail.get(s.gmail) || []).find((u) => u.role === ROLES.STUDENT
+        && !sheetNos.has(sheet.lower(u.studentNo || u.account)));
+      if (other) {
+        fail(row, s.displayName, `Gmail ${s.gmail} 屬於另一個學號（${other.studentNo || other.account}）的帳號；`
+          + '如果是學號改了，請先在帳號管理處理舊帳號');
         continue;
       }
-      seenEmails.add(s.gmail);
+    }
+    if (!existing && !s.password) { fail(row, s.displayName, '新帳號需要密碼（密碼欄是空的）'); continue; }
 
-      const matches = classesByName.get(s.className) || [];
-      if (matches.length === 0) {
-        errors.push({ row: row.rowNumber, name: s.displayName,
-          reason: `查無「${s.className}」班，請先在上方新增班級` });
+    if (existing) matchedIds.add(existing.id);
+    plan.push({ row, s, klass, existing });
+  }
+
+  // ── 第二輪：座號衝突 ──
+  // 不在這張表上的在籍學生保留原座號；表上的人以表為準（可以互換座號）
+  const occupied = new Map();
+  allUsers.forEach((u) => {
+    if (u.role !== ROLES.STUDENT || u.isActive === false || !u.classId || !u.seatNo || matchedIds.has(u.id)) return;
+    occupied.set(`${u.classId}#${sheet.norm(u.seatNo)}`, u.displayName || u.account || u.id);
+  });
+  const seated = [];
+  for (const p of plan) {
+    const k = `${p.klass.id}#${p.s.seatNo}`;
+    if (occupied.has(k)) {
+      fail(p.row, p.s.displayName, `${p.s.className} 班 ${p.s.seatNo} 號已經是「${occupied.get(k)}」的座號`);
+      continue;
+    }
+    occupied.set(k, p.s.displayName);
+    seated.push(p);
+  }
+
+  // ── 第三輪：寫入 ──
+  const updateWrites = [];
+  for (const { row, s, klass, existing } of seated) {
+    // 只覆寫明確來自試算表的欄位；Gmail 留空就不動原本的
+    const fields = {
+      ...(s.gmail ? { email: s.gmail } : {}),
+      displayName: s.displayName,
+      studentNo: s.studentNo,
+      classId: klass.id,
+      grade: klass.grade,
+      className: klass.name,
+      seatNo: s.seatNo,
+      gender: s.gender || null,
+      age: s.age,
+      heightCm: s.heightCm,
+      weightKg: s.weightKg,
+      bmi: s.bmi,
+    };
+
+    if (existing) {
+      const diff = changedFields(existing, fields);
+      const fp = s.password ? credentials.sheetFingerprint(existing.id, s.password) : null;
+      const passwordChanged = Boolean(fp) && !credentials.sameFingerprint(fp, existing.sheetPasswordFp);
+      if (!existing.passwordHash && !passwordChanged) {
+        noPassword.push({ row: row.rowNumber, name: s.displayName, account: existing.account || null });
+      }
+      if (diff.length === 0 && !passwordChanged) {
+        unchanged.push({ row: row.rowNumber, name: s.displayName, bmi: s.bmi });
         continue;
       }
-      if (matches.length > 1) {
-        errors.push({ row: row.rowNumber, name: s.displayName,
-          reason: `有多個班名為「${s.className}」的班級（${matches.map((m) => m.grade + '年').join('、')}），無法判斷` });
-        continue;
-      }
-      const klass = matches[0];
-
-      // 以 Gmail 認人：學號會因轉學重編而變，Gmail 不會
-      const existingList = byEmail.get(s.gmail) || [];
-      if (existingList.length > 1) {
-        errors.push({ row: row.rowNumber, name: s.displayName,
-          reason: `資料庫有 ${existingList.length} 個帳號共用這個 Gmail，請先人工處理` });
-        continue;
-      }
-      const existing = existingList[0] || null;
-
-      // 只覆寫明確來自試算表的欄位
-      const fields = {
-        email: s.gmail,
-        displayName: s.displayName,
-        studentNo: s.studentNo,
-        classId: klass.id,
-        grade: klass.grade,
-        className: klass.name,
-        seatNo: s.seatNo,
-        gender: s.gender || null,
-        age: s.age,
-        heightCm: s.heightCm,
-        weightKg: s.weightKg,
-        bmi: s.bmi,
-        syncedAt: serverTime(),
-        syncSource: 'google_sheet',
-      };
-
-      if (existing) {
-        if (existing.role !== ROLES.STUDENT) {
-          errors.push({ row: row.rowNumber, name: s.displayName,
-            reason: `這個 Gmail 已是「${existing.role}」帳號，同步不會改動非學生角色` });
-          continue;
-        }
-
-        const diff = changedFields(existing, fields);
-        if (diff.length === 0) {
-          unchanged.push({ row: row.rowNumber, name: s.displayName, bmi: s.bmi });
-          continue;
-        }
-        if (!dryRun) {
-          await db.collection(COL.users).doc(existing.id).set(fields, { merge: true });
-        }
-        updated.push({ row: row.rowNumber, name: s.displayName, bmi: s.bmi, changed: diff });
-        continue;
-      }
-
-      // 新建。學號當帳號（現有的帳密路徑要用），但不給密碼——
-      // 之後會改用 Google 登入，由 Gmail 認人。
-      const account = s.studentNo;
-      if (takenAccounts.has(account.toLowerCase())) {
-        errors.push({ row: row.rowNumber, name: s.displayName,
-          reason: `學號 ${account} 已被其他帳號使用` });
-        continue;
-      }
-
       if (!dryRun) {
-        const userId = db.collection(COL.users).doc().id;
+        const data = { ...fields, syncedAt: serverTime(), syncSource: 'google_sheet' };
+        if (existing.authProvider) data.authProvider = admin.firestore.FieldValue.delete();
+        if (passwordChanged) {
+          Object.assign(data, {
+            passwordHash: await credentials.hash(s.password),
+            sheetPasswordFp: fp,
+            passwordSetBy: 'sheet',
+            passwordResetAt: serverTime(),
+            // 表上改了密碼＝重設：其他裝置上用舊密碼登入的一起登出
+            tokenVersion: admin.firestore.FieldValue.increment(1),
+          });
+        }
+        updateWrites.push({ ref: existing.ref, data });
+        // 換班了：原班的午餐長指標不能留著（他已經不是那班的人）
+        const old = existing.classId && existing.classId !== klass.id ? classById.get(existing.classId) : null;
+        if (old && old.lunchLeaderUserId === existing.id) {
+          updateWrites.push({ ref: db.collection(COL.classes).doc(old.id), data: { lunchLeaderUserId: null, updatedAt: serverTime() } });
+        }
+      }
+      updated.push({
+        row: row.rowNumber, name: s.displayName, bmi: s.bmi,
+        changed: diff.map((k) => FIELD_LABEL[k] || k).concat(passwordChanged ? ['密碼'] : []),
+      });
+      continue;
+    }
+
+    // 新建：學號當帳號，密碼來自表上
+    const account = s.studentNo;
+    if (!dryRun) {
+      const userId = db.collection(COL.users).doc().id;
+      try {
         await createUserWithAccount({
           userId,
           account,
@@ -198,59 +283,55 @@ const syncStudents = async (req, res) => {
             schoolId: klass.schoolId || null,
             createdAt: serverTime(),
             esgCoin: 0,
-            // 沒有 passwordHash：帳密登入會被擋（回 401），
-            // 要等 Google 登入上線這些帳號才真正可用
-            authProvider: 'google',
+            passwordHash: await credentials.hash(s.password),
+            sheetPasswordFp: credentials.sheetFingerprint(userId, s.password),
+            passwordSetBy: 'sheet',
+            tokenVersion: 0,
             ...fields,
+            syncedAt: serverTime(),
+            syncSource: 'google_sheet',
           },
         });
+      } catch (err) {
+        if (err.status !== 409) throw err;
+        fail(row, s.displayName, `學號 ${account} 剛被其他帳號使用`);
+        continue;
       }
-      takenAccounts.add(account.toLowerCase());
-      created.push({ row: row.rowNumber, name: s.displayName, account, bmi: s.bmi });
     }
-
-    // 資料庫有、試算表沒有的學生：只列出來，不動它們
-    // 掃完整份使用者清單，而不是只掃有 email 的——
-    // 沒填 Gmail 的學生同樣要被列出來，他們反而最需要被注意到。
-    const notInSheet = allUsers
-      .filter((u) => u.role === ROLES.STUDENT
-        && u.isActive !== false
-        && !seenEmails.has(String(u.email || '').toLowerCase()))
-      .map((u) => ({
-        name: u.displayName || '(未命名)',
-        className: u.className || null,
-        account: u.account || null,
-        hasEmail: Boolean(u.email),
-      }));
-
-    return res.status(200).json({
-      success: true,
-      dryRun,
-      message: dryRun
-        ? `試算完成：會新增 ${created.length}、更新 ${updated.length}、未變 ${unchanged.length}`
-        : `同步完成：新增 ${created.length}、更新 ${updated.length}、未變 ${unchanged.length}`,
-      source: { sheet: roster.sheet, exportedAt: roster.exportedAt, rows: roster.students.length },
-      summary: {
-        created: created.length,
-        updated: updated.length,
-        unchanged: unchanged.length,
-        errors: errors.length,
-        notInSheet: notInSheet.length,
-      },
-      created, updated, errors, notInSheet,
-    });
-  } catch (error) {
-    console.error('學生名冊同步失敗:', error);
-    return bad(res, error.status || 500, error.message || '學生名冊同步失敗');
+    created.push({ row: row.rowNumber, name: s.displayName, account, bmi: s.bmi });
   }
-};
+  if (!dryRun) await commitInChunks(updateWrites);
+
+  // 資料庫有、試算表沒有的學生：只列出來，不動它們
+  const notInSheet = allUsers
+    .filter((u) => u.role === ROLES.STUDENT && u.isActive !== false && !matchedIds.has(u.id))
+    .map((u) => ({
+      name: u.displayName || '(未命名)',
+      className: u.className || null,
+      classLabel: u.className ? classLabel(u.grade, u.className) : null,
+      account: u.account || null,
+    }));
+
+  const passwordSet = created.length + updated.filter((u) => u.changed.includes('密碼')).length;
+  errors.sort((a, b) => a.row - b.row);
+  return {
+    summary: {
+      created: created.length,
+      updated: updated.length,
+      unchanged: unchanged.length,
+      errors: errors.length,
+      notInSheet: notInSheet.length,
+      passwordSet,
+      noPassword: noPassword.length,
+    },
+    created, updated, errors, notInSheet, noPassword,
+  };
+}
 
 /** 哪些欄位真的變了。沒變就不寫入，省掉一次寫入也讓報告看得出重點。 */
 function changedFields(existing, fields) {
-  const SKIP = new Set(['syncedAt', 'syncSource']);
   const out = [];
   for (const [k, v] of Object.entries(fields)) {
-    if (SKIP.has(k)) continue;
     const before = existing[k];
     const same = (before == null && v == null) || String(before) === String(v);
     if (!same) out.push(k);
@@ -485,6 +566,7 @@ const getBucketTare = async (req, res) => {
         deviceId: d.id,
         label: v.label || null,
         className: v.className || null,
+        classLabel: v.className ? classLabel(null, v.className) : null,
         status: v.status || 'active',
         online: secs != null && secs < DEVICE.offlineAfterSeconds,
         secondsSinceSeen: secs,

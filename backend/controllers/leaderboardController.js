@@ -5,6 +5,7 @@
  *
  * 排的是週期內**獲得**的 ESG（只算正向增減）：把幣花掉不該掉名次。
  * 同一列附上各來源（拍餐盤、家長簽到、管理員調整）的拆解。
+ * 姓名中間遮掉（王○明）：全校登入的人都看得到這張榜，包括家長與技術員；只有自己那一列看全名。
  *
  * 用 coin_transactions 依日期區間查（索引 ownerType, coin, date），
  * 不把 users 全表撈回 Node 端排序。
@@ -12,6 +13,7 @@
 const { db } = require('../config/firebase');
 const { COL, COIN_HOLDER_ROLES, COIN_SOURCES, ESG } = require('../config/schema');
 const { daysAgo } = require('../lib/dates');
+const { classLabel, maskName } = require('../lib/roster');
 
 const bad = (res, status, message) => res.status(status).json({ success: false, message });
 
@@ -74,8 +76,10 @@ const getLeaderboard = async (req, res) => {
       .filter(({ u }) => inScope(u, scope))
       .map(({ id, a, u }) => ({
         id,
-        displayName: u.displayName || '匿名',
+        // 全校都看得到這張榜（家長、技術員也是），別人的名字中間遮掉；自己那一列看全名
+        displayName: !u.displayName ? '匿名' : id === req.user.uid ? u.displayName : maskName(u.displayName),
         className: u.className || null,
+        classLabel: u.className ? classLabel(u.grade, u.className) : null,
         ESG: Math.round(a.ESG),
         bySource: Object.fromEntries(Object.entries(a.bySource).map(([k, v]) => [k, Math.round(v)])),
         me: id === req.user.uid,

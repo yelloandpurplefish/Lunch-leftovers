@@ -9,7 +9,6 @@
  * 會同時動到兩份資料的寫入（導師、午餐長、家長綁定、班名副本）一律走 lib/roster.js，
  * 幣與餐盤一律走 lib/coins.js、lib/plates.js，不在這裡直接改欄位。
  */
-const bcrypt = require('bcryptjs');
 const { db, admin } = require('../config/firebase');
 const { COL, ROLES, ALL_ROLES, COIN_HOLDER_ROLES, COIN_SOURCES, PLATE, plateTier } = require('../config/schema');
 const { createUserWithAccount, findClass, findUserByIdentifier } = require('./authController');
@@ -18,10 +17,11 @@ const roster = require('../lib/roster');
 const coins = require('../lib/coins');
 const plates = require('../lib/plates');
 const deletion = require('../lib/deletion');
+const credentials = require('../lib/credentials');
 const { recentOf } = require('./plateController');
 
 const serverTime = () => admin.firestore.FieldValue.serverTimestamp();
-const { norm, classLabel } = roster;
+const { norm, classLabel, canonicalClassName } = roster;
 const bad = (res, status, message, extra = {}) => res.status(status).json({ success: false, message, ...extra });
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const handle = (label, fn) => async (req, res) => {
@@ -36,7 +36,6 @@ const handle = (label, fn) => async (req, res) => {
 
 /** 管理員可以建立的角色（家長走自助註冊，因為要驗證孩子資料；建好後可以在這裡改綁定）。*/
 const CREATABLE_ROLES = [ROLES.STUDENT, ROLES.TEACHER, ROLES.TECHNICIAN, ROLES.ADMIN];
-const BCRYPT_ROUNDS = 10;
 
 const ROLE_LABEL = { student: '學生', parent: '家長', teacher: '老師', technician: '技術員', admin: '管理員' };
 
@@ -208,10 +207,11 @@ const getClassDetail = handle('取得班級資料', async (req, res) => {
 /**
  * POST /api/admin/classes — 新增班級。body: { grade, name, headcount, schoolId? }
  * classId 由年級與班名決定（見 lib/roster.js classIdFor）：3、302 → cls-302。
+ * 班名存標準寫法（年級＋兩位班號）：只填 2 也存成 302，到哪裡都顯示「302 班」。
  */
 const createClass = handle('新增班級', async (req, res) => {
   const grade = norm(req.body.grade);
-  const name = norm(req.body.name);
+  const name = canonicalClassName(grade, req.body.name);
   const headcount = Number(req.body.headcount);
   if (!grade || !name) return bad(res, 400, '請填寫年級與班級名稱');
   if (!Number.isInteger(headcount) || headcount <= 0) {
@@ -253,7 +253,8 @@ const updateClass = handle('更新班級', async (req, res) => {
   const c = await loadClass(req.params.classId);
   const updates = { updatedBy: req.user.uid, updatedAt: serverTime() };
   if (req.body.grade !== undefined) updates.grade = norm(req.body.grade);
-  if (req.body.name !== undefined) updates.name = norm(req.body.name);
+  // 班名存標準寫法，以改後的年級為準（年級 3 填 2 → 302）
+  if (req.body.name !== undefined) updates.name = canonicalClassName(updates.grade !== undefined ? updates.grade : c.grade, req.body.name);
   if (req.body.headcount !== undefined) {
     const headcount = Number(req.body.headcount);
     if (!Number.isInteger(headcount) || headcount <= 0) return bad(res, 400, '班級人數需為正整數');
@@ -386,7 +387,17 @@ const listUsers = handle('取得帳號', async (req, res) => {
  */
 const getUserDetail = handle('取得帳號資料', async (req, res) => {
   const u = await loadUser(req.params.userId);
-  const out = { success: true, user: userRow(u.id, u), lastLoginAt: u.lastLoginAt ? u.lastLoginAt.toDate().toISOString() : null };
+  const out = {
+    success: true,
+    user: userRow(u.id, u),
+    lastLoginAt: u.lastLoginAt ? u.lastLoginAt.toDate().toISOString() : null,
+    // 只回「有沒有、誰設的」，雜湊本身永遠不離開後端
+    password: {
+      set: Boolean(u.passwordHash),
+      by: u.passwordSetBy || null,
+      at: u.passwordResetAt && u.passwordResetAt.toDate ? u.passwordResetAt.toDate().toISOString() : null,
+    },
+  };
 
   if (u.classId) {
     const c = await db.collection(COL.classes).doc(u.classId).get();
@@ -448,12 +459,18 @@ const createUser = handle('新增帳號', async (req, res) => {
   const password = String(req.body.password || '');
   const email = norm(req.body.email) || null;
   if (!account || !displayName || !password) return bad(res, 400, '請填寫帳號、姓名與密碼');
-  if (password.length < 6) return bad(res, 400, '密碼至少需要 6 個字元');
+  const accountError = credentials.checkAccount(account);
+  if (accountError) return bad(res, 400, accountError);
+  if (email && !credentials.isEmail(email)) return bad(res, 400, 'Email 格式不正確');
+  const pwError = credentials.checkPassword(password, { account });
+  if (pwError) return bad(res, 400, pwError);
 
   const userId = db.collection(COL.users).doc().id;
   const userData = {
     userId, role, account, email, displayName,
-    passwordHash: await bcrypt.hash(password, BCRYPT_ROUNDS),
+    passwordHash: await credentials.hash(password),
+    passwordSetBy: 'admin',
+    tokenVersion: 0,
     isActive: true,
     createdBy: req.user.uid,
     createdAt: serverTime(),
@@ -497,10 +514,12 @@ const createUser = handle('新增帳號', async (req, res) => {
   });
 });
 
+/** 座號是否被同班另一位在籍學生用了（停用的不算，跟名冊同步、資料檢查同一套規則）。 */
 async function assertSeatFree(classId, seatNo, selfId) {
   const taken = await db.collection(COL.users)
-    .where('classId', '==', classId).where('seatNo', '==', seatNo).limit(2).get();
-  if (taken.docs.some((d) => d.id !== selfId)) throw fail(409, `座號 ${seatNo} 在這個班已被使用`);
+    .where('classId', '==', classId).where('seatNo', '==', seatNo).get();
+  const other = taken.docs.find((d) => d.id !== selfId && d.data().role === ROLES.STUDENT && d.data().isActive !== false);
+  if (other) throw fail(409, `座號 ${seatNo} 在這個班已經是「${other.data().displayName || other.data().account}」的`);
 }
 
 /**
@@ -565,10 +584,14 @@ const updateUser = handle('更新帳號', async (req, res) => {
 
   if (body.password !== undefined) {
     const password = String(body.password);
-    if (password.length < 6) return bad(res, 400, '密碼至少需要 6 個字元');
-    updates.passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    const pwError = credentials.checkPassword(password, { account: u.account });
+    if (pwError) return bad(res, 400, pwError);
+    updates.passwordHash = await credentials.hash(password);
+    updates.passwordSetBy = 'admin';
     updates.passwordResetBy = req.user.uid;
     updates.passwordResetAt = serverTime();
+    // 重設密碼＝所有裝置上的舊登入一起失效（帳號被盜時要的就是這個）
+    updates.tokenVersion = admin.firestore.FieldValue.increment(1);
   }
 
   const batch = db.batch();
@@ -590,8 +613,8 @@ const updateUser = handle('更新帳號', async (req, res) => {
 
   return res.status(200).json({
     success: true,
-    message: '已更新',
-    changed: Object.keys(updates).filter((k) => !['updatedBy', 'updatedAt', 'passwordHash', 'passwordResetBy', 'passwordResetAt'].includes(k))
+    message: updates.passwordHash ? '已重設密碼，這個帳號在所有裝置上的登入都已登出' : '已更新',
+    changed: Object.keys(updates).filter((k) => !['updatedBy', 'updatedAt', 'passwordHash', 'passwordSetBy', 'passwordResetBy', 'passwordResetAt', 'tokenVersion'].includes(k))
       .concat(updates.passwordHash ? ['password'] : []),
   });
 });

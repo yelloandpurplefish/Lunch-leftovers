@@ -3,14 +3,14 @@
  *
  * ## 哪些資料存了兩份
  *
- *   班級 ↔ 學生    users.grade / className / schoolId 是 classes 的副本（顯示與註冊比對用）
+ *   班級 ↔ 學生    users.grade / className / schoolId 是 classes 的副本（顯示用）
  *   班級 ↔ 導師    classes.teacherUserId ↔ 導師的 users.classId
  *   班級 ↔ 午餐長  classes.lunchLeaderUserId（學生的角色不變，見 middleware/auth.js）
  *   家長 ↔ 學生    家長 users.boundStudentId ↔ 學生 users.parentUserId（一位學生一位家長）
  *   班級 ↔ 秤      devices.className 是副本
  *
  * 以前這些各自在不同的 controller 裡改，常常只改到一邊（例如改班名，學生身上的
- * className 還是舊的，註冊比對就對不上）。現在凡是會動到兩邊的寫入都走這裡，
+ * className 還是舊的，畫面上就對不上）。現在凡是會動到兩邊的寫入都走這裡，
  * 用 batch / transaction 一起寫；寫漏的舊資料由「資料檢查」找出來修（lib/consistency.js）。
  */
 const { db, admin } = require('../config/firebase');
@@ -23,14 +23,48 @@ const norm = (v) => String(v == null ? '' : v).trim();
 // ── 班級代號與顯示 ─────────────────────────────────────────────────
 
 /**
- * 班級的顯示名稱。
- * 班名已經含年級（3 年級的「302」）就直接叫「302 班」，不要變成「3 年 302 班」。
+ * 班名的標準寫法：**年級＋兩位數班號**。
+ *
+ *   年級 3、班名 2    → 302      （只填班號的補成三碼，跟 classId cls-302 一致）
+ *   年級 3、班名 12   → 312
+ *   年級 3、班名 302  → 302      （已經是標準寫法）
+ *   年級 3、班名 忠   → 忠       （非數字班名照原樣）
+ *
+ * 以前只填班號時存的就是「2」，於是英雄榜、跨班支援、家長看孩子、秤的清單
+ * 都只顯示一個「2」；管理員面板又顯示「3 年 2 班」，同一班兩種叫法。
+ * 現在新增、改名都存標準寫法，舊資料由「資料檢查」改過來。
+ */
+function canonicalClassName(grade, name) {
+  const g = norm(grade);
+  const n = norm(name);
+  if (/^\d{1,2}$/.test(n) && /^\d+$/.test(g)) return `${g}${n.padStart(2, '0')}`;
+  return n;
+}
+
+/**
+ * 班級的顯示名稱，全系統只用這一個。
+ * 數字班名一律是「302 班」（還沒改成標準寫法的舊資料也照這樣顯示）；
+ * 非數字班名帶上年級：「3 年 忠 班」。
  */
 function classLabel(grade, name) {
   const g = norm(grade);
-  const n = norm(name);
-  if (/^\d+$/.test(n) && n.length >= 3 && g && n.startsWith(g)) return `${n} 班`;
+  const n = canonicalClassName(g, name);
+  if (!n) return '';
+  if (/^\d+$/.test(n)) return `${n} 班`;
   return g ? `${g} 年 ${n} 班` : `${n} 班`;
+}
+
+/**
+ * 公開名單上的姓名：只留頭尾，中間換成 ○。
+ *   王小明 → 王○明　王明 → 王○　歐陽小明 → 歐○○明
+ * 英雄榜這種全校（含家長、技術員）都看得到的地方用；本人那一列、老師的班級名冊、
+ * 管理員面板仍顯示全名。用 Array.from 切字，罕用字（兩個 UTF-16 單位）才不會被切半。
+ */
+function maskName(name) {
+  const chars = Array.from(norm(name));
+  if (chars.length === 0) return '';
+  if (chars.length <= 2) return chars[0] + '○';
+  return chars[0] + '○'.repeat(chars.length - 2) + chars[chars.length - 1];
 }
 
 /**
@@ -197,6 +231,8 @@ async function bindParent(parentId, studentId, by) {
 module.exports = {
   norm,
   classLabel,
+  canonicalClassName,
+  maskName,
   classIdFor,
   commitInChunks,
   syncClassCopies,

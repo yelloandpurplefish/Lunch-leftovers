@@ -202,7 +202,8 @@ function clearUserContent() {
         if (el) el.innerHTML = '';
     });
     ['esgcoin'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = '0'; });
-    ['loginPassword', 'parentComment', 'surveyReason'].forEach((id) => {
+    ['loginPassword', 'registerPassword', 'registerConfirmPassword', 'parentStudentPassword',
+        'parentComment', 'surveyReason'].forEach((id) => {
         const el = document.getElementById(id);
         if (el) { el.value = ''; el.readOnly = false; }
     });
@@ -248,59 +249,29 @@ function switchTab(tab) {
     loginForm.classList.add('hidden');
     registerForm.classList.remove('hidden');
     tabs[1].classList.add('active');
-    syncRegisterFields();
+    const verifyResult = document.getElementById('verifyStudentResult');
+    if (verifyResult) verifyResult.textContent = '';
   }
 }
 
-function getSelectedRegisterRole() {
-  const selected = document.querySelector('input[name="registerRole"]:checked');
-  return selected ? selected.value : 'student';
-}
-
-function syncRegisterFields() {
-  const parentFields = document.getElementById('parentRegisterFields');
-  const studentFields = document.getElementById('studentRegisterFields');
-  const accountLabel = document.getElementById('registerAccountLabel');
-  const emailGroup = document.getElementById('registerEmailGroup');
-  if (!parentFields || !studentFields) return;
-
-  const isParent = getSelectedRegisterRole() === 'parent';
-  parentFields.classList.toggle('hidden', !isParent);
-  studentFields.classList.toggle('hidden', isParent);
-
-  // 學生用學校給的帳號登入、家長用 Email 登入
-  if (accountLabel) accountLabel.textContent = isParent ? '你的 Email（登入用）：' : '登入帳號：';
-  if (emailGroup) emailGroup.classList.toggle('hidden', isParent);
-
-  const accountInput = document.getElementById('registerAccount');
-  if (accountInput) {
-    accountInput.placeholder = isParent ? '例如：parent@example.com' : '例如：stu302-02';
-  }
-  const verifyResult = document.getElementById('verifyStudentResult');
-  if (verifyResult) verifyResult.textContent = '';
-}
-
-/** 家長註冊前的友善驗證：先確認孩子四項資料對不對，再送註冊。 */
+/** 家長註冊前先確認孩子的學號＋密碼，看到遮罩過的姓名，確定是自己的孩子再送註冊。 */
 async function verifyStudentBinding() {
   const result = document.getElementById('verifyStudentResult');
   const btn = document.getElementById('verifyStudentBtn');
   if (!result) return;
 
   const payload = {
-    studentGrade: (document.getElementById('parentStudentGrade').value || '').trim(),
-    studentClass: (document.getElementById('parentStudentClass').value || '').trim(),
-    studentSeat: (document.getElementById('parentStudentSeat').value || '').trim(),
-    studentAccount: (document.getElementById('parentStudentAccount').value || '').trim()
+    studentAccount: (document.getElementById('parentStudentAccount').value || '').trim(),
+    studentPassword: document.getElementById('parentStudentPassword').value || ''
   };
-
-  if (!payload.studentGrade || !payload.studentClass || !payload.studentSeat || !payload.studentAccount) {
+  if (!payload.studentAccount || !payload.studentPassword) {
     result.className = 'verify-result error';
-    result.textContent = '請先填寫孩子的年級、班級、座號與帳號';
+    result.textContent = '請先填寫孩子的學號與密碼';
     return;
   }
 
   btn.disabled = true;
-  btn.textContent = '驗證中...';
+  btn.textContent = '確認中...';
   result.className = 'verify-result';
   result.textContent = '';
 
@@ -312,13 +283,13 @@ async function verifyStudentBinding() {
     });
     const data = await response.json().catch(() => ({}));
     result.className = 'verify-result ' + (data.verified ? 'ok' : 'error');
-    result.textContent = (data.verified ? '✅ ' : '⚠️ ') + (data.message || '驗證失敗');
+    result.textContent = (data.verified ? '✅ ' : '⚠️ ') + (data.message || '確認失敗');
   } catch (error) {
     result.className = 'verify-result error';
-    result.textContent = '驗證失敗：' + (error.message || '請稍後再試');
+    result.textContent = '確認失敗：' + (error.message || '請稍後再試');
   } finally {
     btn.disabled = false;
-    btn.textContent = '🔍 先驗證孩子資料';
+    btn.textContent = '🔍 先確認是哪位孩子';
   }
 }
 
@@ -367,92 +338,53 @@ async function handleLogin() {
   }
 }
 
-// 處理註冊
+// 處理家長註冊（學生帳號由學校建立，不開放自行註冊）
 async function handleRegister() {
-  const name = document.getElementById('registerName').value;
-  const accountInput = document.getElementById('registerAccount');
-  const account = accountInput ? accountInput.value.trim() : '';
-  const emailInput = document.getElementById('registerEmail');
-  const email = emailInput ? emailInput.value.trim() : '';
-  const password = document.getElementById('registerPassword').value;
-  const confirmPassword = document.getElementById('registerConfirmPassword').value;
-  const role = getSelectedRegisterRole();
-  const studentGrade = document.getElementById('parentStudentGrade');
-  const studentClass = document.getElementById('parentStudentClass');
-  const studentSeat = document.getElementById('parentStudentSeat');
-  const studentAccount = document.getElementById('parentStudentAccount');
+  const val = (id) => { const el = document.getElementById(id); return el ? el.value : ''; };
+  const name = val('registerName').trim();
+  const account = val('registerAccount').trim();
+  const password = val('registerPassword');
+  const confirmPassword = val('registerConfirmPassword');
+  const studentAccount = val('parentStudentAccount').trim();
+  const studentPassword = val('parentStudentPassword');
   const errorElement = document.getElementById('registerError');
   const registerBtn = document.querySelector('#registerForm .auth-btn');
 
   if (!name || !account || !password || !confirmPassword) {
-    errorElement.textContent = '請填寫姓名、帳號與密碼';
+    errorElement.textContent = '請填寫姓名、Email 與密碼';
     return;
   }
-
-  if (password.length < 6) {
-    errorElement.textContent = '密碼至少需要 6 個字元';
+  if (password.length < 8) {
+    errorElement.textContent = '密碼至少需要 8 個字元';
     return;
   }
-
   if (password !== confirmPassword) {
     errorElement.textContent = '兩次輸入的密碼不一致';
     return;
   }
-
-  if (role === 'parent') {
-    const gradeValue = studentGrade ? studentGrade.value.trim() : '';
-    const classValue = studentClass ? studentClass.value.trim() : '';
-    const seatValue = studentSeat ? studentSeat.value.trim() : '';
-    const accountValue = studentAccount ? studentAccount.value.trim() : '';
-
-    if (!gradeValue || !classValue || !seatValue || !accountValue) {
-      errorElement.textContent = '家長註冊需填寫孩子的年級、班級、座號與帳號';
-      return;
-    }
-  } else {
-    const grade = (document.getElementById('registerGrade').value || '').trim();
-    const className = (document.getElementById('registerClassName').value || '').trim();
-    const seatNo = (document.getElementById('registerSeatNo').value || '').trim();
-    if (!grade || !className || !seatNo) {
-      errorElement.textContent = '學生註冊需填寫年級、班級與座號';
-      return;
-    }
+  if (!studentAccount || !studentPassword) {
+    errorElement.textContent = '請填寫孩子的學號與密碼';
+    return;
   }
 
-  // 設置載入狀態
   registerBtn.disabled = true;
   registerBtn.textContent = '註冊中...';
   errorElement.textContent = '';
 
   try {
-    // 呼叫後端註冊 API
-    console.log('開始註冊，API:', `${API_BASE_URL}/auth/register`);
     const response = await fetch(`${API_BASE_URL}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        account,
-        email: email || null,
-        password,
-        displayName: name,
-        role,
-        // 學生：自己的名冊資料
-        grade: (document.getElementById('registerGrade') || {}).value || '',
-        className: (document.getElementById('registerClassName') || {}).value || '',
-        seatNo: (document.getElementById('registerSeatNo') || {}).value || '',
-        // 家長：孩子的名冊資料（四項需與學生一致才會綁定）
-        studentGrade: studentGrade ? studentGrade.value.trim() : '',
-        studentClass: studentClass ? studentClass.value.trim() : '',
-        studentSeat: studentSeat ? studentSeat.value.trim() : '',
-        studentAccount: studentAccount ? studentAccount.value.trim() : ''
-      })
+      body: JSON.stringify({ role: 'parent', account, password, displayName: name, studentAccount, studentPassword })
     });
-
     const data = await response.json().catch(() => ({ success: false, message: '伺服器回應錯誤' }));
 
-    console.log('註冊 API 回應:', data);
-
     if (data.success) {
+      // 密碼（尤其是孩子的）不留在表單上
+      ['registerPassword', 'registerConfirmPassword', 'parentStudentPassword'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
       idToken = data.token;
       currentUser = data.userData;
       localStorage.setItem('token', idToken);
@@ -681,20 +613,6 @@ function renderIntake(intake) {
         <p class="field-hint">這是**一餐**的建議量，不是一整天。</p>`;
 }
 
-// 獲取錯誤訊息
-function getErrorMessage(errorCode) {
-  const errorMessages = {
-    'auth/invalid-email': 'Email 格式不正確',
-    'auth/user-disabled': '此帳號已被停用',
-    'auth/user-not-found': '找不到此帳號',
-    'auth/wrong-password': '密碼錯誤',
-    'auth/email-already-in-use': '此 Email 已被註冊',
-    'auth/weak-password': '密碼強度不足',
-    'auth/too-many-requests': '請求過於頻繁，請稍後再試'
-  };
-  return errorMessages[errorCode] || '發生錯誤，請稍後再試';
-}
-
 // 獲取有效的 JWT Token
 function getValidIdToken() {
   if (!idToken) {
@@ -776,7 +694,7 @@ async function loadHeroBoard() {
         tbody.innerHTML = data.rows.map((r) => `
             <tr class="${r.me ? 'my-rank-row' : ''}">
                 <td>${medal(r.rank)}</td>
-                <td>${escapeText(r.displayName)}${r.className ? `<small>　${escapeText(r.className)}</small>` : ''}</td>
+                <td>${escapeText(r.displayName)}${classText(r) ? `<small>　${escapeText(classText(r))}</small>` : ''}</td>
                 <td>${r.ESG}</td>
                 <td><small>${sources(r.bySource || {})}</small></td>
             </tr>
@@ -888,10 +806,17 @@ function renderSyncReport(data) {
             <td class="num">${u.bmi == null ? '—' : u.bmi}</td>
         </tr>`).join('');
 
+    const noPasswordRows = (data.noPassword || []).map((m) => `
+        <tr>
+            <td class="num">${m.row}</td>
+            <td>${escapeText(m.name)}</td>
+            <td>${escapeText(m.account || '')}</td>
+        </tr>`).join('');
+
     const missingRows = (data.notInSheet || []).map((m) => `
         <tr>
             <td>${escapeText(m.name)}</td>
-            <td>${escapeText(m.className || '')}</td>
+            <td>${escapeText(classText(m))}</td>
             <td>${escapeText(m.account || '')}</td>
         </tr>`).join('');
 
@@ -908,6 +833,8 @@ function renderSyncReport(data) {
             ${tile('未變', s.unchanged || 0)}
             ${tile('待處理', s.errors || 0, (s.errors || 0) > 0 ? 'bad' : '')}
             ${tile('表中沒有', s.notInSheet || 0)}
+            ${tile(data.dryRun ? '會設定密碼' : '設定密碼', s.passwordSet || 0)}
+            ${tile('沒有密碼', s.noPassword || 0, (s.noPassword || 0) > 0 ? 'bad' : '')}
         </div>
 
         ${errorRows ? `
@@ -927,8 +854,18 @@ function renderSyncReport(data) {
             <tbody>${createdRows}</tbody></table>
             </div>
             <p class="field-hint">
-                這些帳號沒有密碼，目前無法用帳密登入——之後改用 Google 登入後才會啟用。
+                帳號就是學號，密碼是表上那一格。請把帳密單交給學生本人或家長。
             </p>
+        </details>` : ''}
+
+        ${noPasswordRows ? `
+        <details open class="sync-details bad">
+            <summary>還沒有密碼、登不進來的 ${s.noPassword} 人</summary>
+            <div class="table-scroll">
+            <table><thead><tr><th>列</th><th>姓名</th><th>帳號</th></tr></thead>
+            <tbody>${noPasswordRows}</tbody></table>
+            </div>
+            <p class="field-hint">在試算表的密碼欄填上密碼後再同步一次，或到帳號管理重設密碼。</p>
         </details>` : ''}
 
         ${updatedRows ? `
@@ -985,6 +922,16 @@ function escapeAttr(s) {
         .replace(/'/g, '&#39;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+}
+
+/**
+ * 班級的顯示名稱：一律用後端算好的 classLabel（「302 班」、非數字班名「3 年 忠 班」），
+ * 規則只有 lib/roster.js 一份。舊回應沒有 classLabel 時才退回「班名 + 班」。
+ */
+function classText(o) {
+    if (!o) return '';
+    if (o.classLabel) return o.classLabel;
+    return o.className ? `${o.className} 班` : '';
 }
 
 function escapeText(v) {
@@ -1403,7 +1350,7 @@ function renderTareDevices(devices) {
     // 在線的排前面：要量皮重就得用在線的那台
     sel.innerHTML = devices.map((d) => {
         const name = d.label ? `${d.deviceId}（${d.label}）` : d.deviceId;
-        const cls = d.className ? `　${d.className} 班` : '';
+        const cls = classText(d) ? `　${classText(d)}` : '';
         const state = d.online ? '🟢 在線' : '⚪ 離線';
         return `<option value="${escapeAttr(d.deviceId)}" ${d.online ? '' : 'data-offline="1"'}>`
             + `${escapeText(name)}${escapeText(cls)}　${state}</option>`;
@@ -2670,7 +2617,7 @@ function renderCrossClass(d) {
     }
 
     // 對方也低於門檻時要講明，免得白跑一趟
-    const label = (o) => `${o.className} 班 ${o.leftoverG}g`
+    const label = (o) => `${escapeText(classText(o))} ${o.leftoverG}g`
         + (o.shortage ? '<span class="offer-warn">（他們也快沒了）</span>' : '');
 
     const offers = others.filter((o) => o.canOffer);
@@ -2684,10 +2631,10 @@ function renderCrossClass(d) {
     const needy = others.filter((o) => o.shortage);
     if (needy.length) {
         return `<p class="dish-share">💪 本班還有，這些班缺：`
-             + `${needy.map((o) => `${o.className} 班只剩 ${o.leftoverG}g`).join('、')}</p>`;
+             + `${needy.map((o) => `${escapeText(classText(o))}只剩 ${o.leftoverG}g`).join('、')}</p>`;
     }
     return `<p class="dish-other">其他班：${others.map((o) =>
-        `${o.className} 班 ${o.leftoverG}g`).join('、')}</p>`;
+        `${escapeText(classText(o))} ${o.leftoverG}g`).join('、')}</p>`;
 }
 
 /** 在卡片上顯示資料截至時間與輪詢狀態。 */
@@ -2725,7 +2672,7 @@ async function loadChildStatus() {
         const s = data.stats || {};
 
         box.innerHTML = `
-            <p><strong>${escapeText(c.displayName)}</strong>　${escapeText(c.className || '')} 班 ${escapeText(c.seatNo || '')} 號</p>
+            <p><strong>${escapeText(c.displayName)}</strong>　${escapeText(classText(c))} ${escapeText(c.seatNo || '')} 號</p>
             <p>今天：${state}</p>
             <p>孩子目前 ESG 幣 ${c.coins.ESG}</p>
             <p class="field-hint">近 ${s.days || 7} 天拍了 ${s.scannedDays || 0} 天，光盤 ${s.cleanDays || 0} 天</p>
@@ -2869,7 +2816,7 @@ function renderDeviceCard(d) {
             <div class="admin-row-main">
                 <strong>${d.deviceId}</strong> ${state}
                 <span class="field-hint">
-                    ${d.provisioned ? `${d.className || d.classId} · ${d.bucketLabel}` : '⚠️ 尚未綁定班級／桶別'}
+                    ${d.provisioned ? `${escapeText(classText(d) || d.classId)} · ${d.bucketLabel}` : '⚠️ 尚未綁定班級／桶別'}
                     　扣重 ${d.tareG}g　係數 ${Math.round(d.calibrationFactor * 100) / 100}
                     ${d.batteryPct != null ? `　電量 ${d.batteryPct}%` : ''}
                     ${d.rssi != null ? `　訊號 ${d.rssi}dBm` : ''}
@@ -3096,9 +3043,6 @@ document.addEventListener('change', (event) => {
         }
     }
 
-    if (event.target && event.target.name === 'registerRole') {
-        syncRegisterFields();
-    }
 });
 
 /** 用名稱執行一個 ACTION_HANDLERS 裡的動作（給 data-change / data-input / data-enter 共用）。 */
@@ -3129,8 +3073,6 @@ try {
 } catch (error) {
     console.warn('讀不到開場影片的設定，照常播放:', error.message);
 }
-
-syncRegisterFields();
 
 // 頁面載入時嘗試恢復登入狀態
 restoreSession();

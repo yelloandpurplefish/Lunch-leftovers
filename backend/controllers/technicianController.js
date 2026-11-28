@@ -19,6 +19,7 @@ const { COL, DEVICE, BUCKET_LAYOUT } = require('../config/schema');
 const { hashToken, generateToken } = require('../middleware/deviceAuth');
 const { today, daysAgo } = require('../lib/dates');
 const deletion = require('../lib/deletion');
+const { classLabel } = require('../lib/roster');
 
 const serverTime = () => admin.firestore.FieldValue.serverTimestamp();
 const norm = (v) => String(v == null ? '' : v).trim();
@@ -39,6 +40,7 @@ function presentDevice(id, d, nowMs = Date.now()) {
     status: d.status || 'active',
     classId: d.classId || null,
     className: d.className || null,
+    classLabel: d.className ? classLabel(null, d.className) : null,
     bucketId: d.bucketId || null,
     bucketLabel: d.bucketId ? (BUCKET_LAYOUT.find((b) => b.id === d.bucketId) || {}).label || null : null,
     // 一個班級一台秤：綁定班級就算設定完成。

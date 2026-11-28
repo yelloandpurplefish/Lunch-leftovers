@@ -30,8 +30,13 @@
    - Render 會自動檢測 `render.yaml` 配置
 
 3. **設置環境變數**
-   - `FIREBASE_DATABASE_URL`: 您的 Firebase 資料庫 URL
    - `FIREBASE_SERVICE_ACCOUNT_KEY`: 您的 Firebase 服務帳戶金鑰（JSON 單行字符串）
+   - `JWT_SECRET`: 登入憑證的簽章密鑰，**必填**，至少 32 字元的亂碼（render.yaml 會自動產生）。
+     沒設、太短或照抄範例字串時後端拒絕啟動。換掉它＝所有人都要重新登入，
+     而且下一次名冊同步會把試算表上的密碼重新套用一次
+   - `TRUST_PROXY`: 1（在 Render、Caddy 等反向代理後面時必設，依 IP 的限制才會正確）
+   - `HTTPS_UPGRADE`: true（前面有 HTTPS 時）
+   - `STUDENT_SHEET_URL`、`STUDENT_SHEET_TOKEN`: 學生名冊試算表（表上有學生密碼，密鑰請當成機密）
    - `NODE_ENV`: production
    - `PORT`: 3000
 
@@ -75,7 +80,10 @@ cd backend
 npm install --production
 
 # 設置環境變數
-export FIREBASE_DATABASE_URL="your-firebase-url"
+# JWT_SECRET 產生一次後固定使用（不要每次部署都換，換了所有人都要重新登入）：
+#   node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+export JWT_SECRET="（上面產生的那串）"
+export TRUST_PROXY="1"        # 有反向代理時
 export NODE_ENV="production"
 export PORT="3000"
 

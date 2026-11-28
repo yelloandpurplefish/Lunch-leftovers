@@ -15,6 +15,15 @@ services:
       # 在 Render Dashboard 手動填入 Service Account Key JSON（單行）
       - key: FIREBASE_SERVICE_ACCOUNT_KEY
         sync: false
+      # 登入憑證的簽章密鑰：必填，沒設後端會拒絕啟動。
+      # generateValue 只在建立服務時產生一次；已經在 Dashboard 設過的不會被換掉
+      - key: JWT_SECRET
+        generateValue: true
+      # Render 前面有一層代理：不設的話 req.ip 全是代理的位址，依 IP 的限制會變成全站共用
+      - key: TRUST_PROXY
+        value: 1
+      - key: HTTPS_UPGRADE
+        value: true
       # 生產環境預設不建立測試帳號。
       # 若需臨時驗證，於 Dashboard 設定
       #   SEED_TEST_ACCOUNTS=true

@@ -1,36 +1,35 @@
 /**
- * 註冊 / 登入 / 登出。
+ * 登入 / 家長註冊 / 登出。
  *
- * 註冊分兩種身份（其餘角色由 seed 或管理員建立）：
+ * ## 帳號從哪裡來
+ *  學生    只由學校建立：Google 試算表名冊同步（學號＝帳號，密碼來自表上的密碼欄），
+ *          或管理員手動新增。**不開放自助註冊**——以前任何人不用登入就能註冊成任何班的學生，
+ *          搶走同學的座號或學號，讓名冊同步失敗。
+ *  家長    自助註冊，Email 當帳號。綁定孩子要輸入**孩子的學號＋密碼**（學校發給家庭的那組）。
+ *          以前驗的是年級、班級、座號、學號，同班同學都知道，能冒充家長綁走別人。
+ *  老師、技術員、管理員   由管理員建立。
  *
- *  學生：帳號 + 密碼 + 姓名 + 年級 + 班級 + 座號
- *        → 年級/班級必須對得上 classes 名冊，座號不可重複。
+ * 沒有忘記密碼，也不開放自己改密碼：學生的密碼由試算表或管理員重設，其他人由管理員重設。
  *
- *  家長：email + 密碼 + 姓名 + 「孩子的年級/班級/座號/帳號」
- *        → **四項全部要對得上同一位學生**才綁定成功。
- *
- * 原版的家長流程有兩個洞，這裡都補掉：
- *  (1) 原本拿「學生帳號」去比對 email 欄位，等於帳號與 email 混用；
- *  (2) 原本把家長填的年級/班級/座號**寫進學生資料**，家長可藉此覆寫學生班級座號。
- *      現在是反過來核對，不一致就拒絕，且永不改寫學生的名冊欄位。
+ * ## 登入的安全性
+ *  · 帳號不存在、沒設密碼、密碼錯一律回「帳號或密碼錯誤」，而且花一樣的時間
+ *    （帳號不存在也跑一次 bcrypt），從回應或時間都看不出帳號在不在。
+ *  · 停用的帳號要密碼對了才說「已停用」，否則等於幫人確認帳號存在。
+ *  · 只認登入索引（account_index）。users 上的 email 沒驗證過，不能拿來認人。
+ *  · 失敗次數限制在 lib/rateLimit.js：同帳號＋同 IP、同帳號不分 IP。
+ *    驗證孩子帳密失敗也算在孩子的帳號上，跟登入共用額度。
  */
-const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
 const { db, admin } = require('../config/firebase');
-const { COL, ROLES, SELF_REGISTER_ROLES } = require('../config/schema');
-
-const JWT_SECRET = process.env.JWT_SECRET || 'lunch-leftovers-default-secret-please-change';
-const TOKEN_TTL = '7d';
-const BCRYPT_ROUNDS = 10;
+const { COL, ROLES } = require('../config/schema');
+const credentials = require('../lib/credentials');
+const authToken = require('../lib/authToken');
+const { markCredentialFailure } = require('../lib/rateLimit');
+const { canonicalClassName, classLabel, maskName } = require('../lib/roster');
 
 const serverTime = () => admin.firestore.FieldValue.serverTimestamp();
 const norm = (v) => String(v == null ? '' : v).trim();
 const key = (v) => norm(v).toLowerCase();
-
-function signToken(user) {
-  // 只放識別用的最小資訊；角色與權限一律由伺服器每次從 DB 讀（見 middleware/auth.js）
-  return jwt.sign({ uid: user.userId }, JWT_SECRET, { expiresIn: TOKEN_TTL });
-}
+const fail = (status, message) => Object.assign(new Error(message), { status });
 
 /** 回給前端的使用者資料（家長不含幣欄位）。*/
 function buildUserResponse(u) {
@@ -54,51 +53,58 @@ function buildUserResponse(u) {
 const bad = (res, status, message, extra = {}) =>
   res.status(status).json({ success: false, message, ...extra });
 
-/** 依年級 + 班級名稱找班級（名冊必須先由老師/管理員建立）。*/
+/**
+ * 依年級 + 班級名稱找班級（管理員新增帳號、班級用）。
+ * 用標準寫法比對：年級 3 填「2」或「302」都找得到 302 班，還沒改成標準寫法的舊班級也找得到。
+ */
 async function findClass(grade, className) {
-  const snap = await db.collection(COL.classes)
-    .where('grade', '==', norm(grade))
-    .where('name', '==', norm(className))
-    .limit(1)
-    .get();
-  return snap.empty ? null : { id: snap.docs[0].id, ...snap.docs[0].data() };
+  const g = norm(grade);
+  const want = canonicalClassName(g, className);
+  if (!g || !want) return null;
+  const snap = await db.collection(COL.classes).where('grade', '==', g).get();
+  const hit = snap.docs.find((d) => canonicalClassName(g, d.data().name) === want);
+  return hit ? { id: hit.id, ...hit.data() } : null;
 }
 
-/** 依帳號找使用者（帳號或 email 皆可）。*/
-async function findUserByIdentifier(identifier) {
+/**
+ * 登入索引的 doc id。Firestore 的 doc id 不能有斜線、不能是 . 或 ..、不能是 __x__，
+ * 這些直接當成「查無此帳號」，不讓它變成 500。
+ */
+function indexKey(identifier) {
   const id = key(identifier);
-  if (!id) return null;
+  if (!id || id.length > 128 || id.includes('/') || id === '.' || id === '..' || /^__.*__$/.test(id)) return null;
+  return id;
+}
 
+/**
+ * 依帳號找使用者。只查登入索引：
+ * 以前查不到時還會拿 users.account / users.email 欄位去找，而 email 是使用者自己填、沒驗證過的，
+ * 有人把 email 填成別人的，登入就可能對到錯的帳號。索引缺漏由「資料檢查」補上。
+ */
+async function findUserByIdentifier(identifier) {
+  const id = indexKey(identifier);
+  if (!id) return null;
   const reserved = await db.collection(COL.accountIndex).doc(id).get();
-  if (reserved.exists) {
-    const userSnap = await db.collection(COL.users).doc(reserved.data().userId).get();
-    if (userSnap.exists) return { id: userSnap.id, ...userSnap.data() };
-  }
-  // 相容舊資料（尚未建立保留表的帳號）
-  for (const field of ['account', 'email']) {
-    const snap = await db.collection(COL.users).where(field, '==', norm(identifier)).limit(1).get();
-    if (!snap.empty) return { id: snap.docs[0].id, ...snap.docs[0].data() };
-  }
-  return null;
+  if (!reserved.exists || !reserved.data().userId) return null;
+  const userSnap = await db.collection(COL.users).doc(String(reserved.data().userId)).get();
+  return userSnap.exists ? { id: userSnap.id, ...userSnap.data() } : null;
 }
 
 /**
  * 建立使用者：在同一個 transaction 內「搶占帳號」再寫入，確保帳號唯一。
  *
  * Firestore 沒有唯一鍵，所以用 account_index/{小寫帳號} 當鎖。
- * 自助註冊與管理員建帳號都走這支，唯一性只有一套實作。
+ * 管理員建帳號、名冊同步都走這支，唯一性只有一套實作。
  *
  * @throws {Error & {status:409}} 帳號已被使用
  */
 async function createUserWithAccount({ userId, account, userData, extraWrites = [] }) {
+  const id = indexKey(account);
+  if (!id) throw fail(400, '帳號格式不正確');
   await db.runTransaction(async (tx) => {
-    const indexRef = db.collection(COL.accountIndex).doc(key(account));
+    const indexRef = db.collection(COL.accountIndex).doc(id);
     const existing = await tx.get(indexRef);
-    if (existing.exists) {
-      const err = new Error('此帳號已被註冊');
-      err.status = 409;
-      throw err;
-    }
+    if (existing.exists) throw fail(409, '此帳號已被註冊');
     tx.set(indexRef, { userId, role: userData.role, createdAt: serverTime() });
     tx.set(db.collection(COL.users).doc(userId), userData);
     extraWrites.forEach((w) => tx.set(w.ref, w.data, { merge: true }));
@@ -106,240 +112,172 @@ async function createUserWithAccount({ userId, account, userData, extraWrites = 
   return userId;
 }
 
-// ── 註冊 ────────────────────────────────────────────────────────────
+/**
+ * 驗證孩子的學號＋密碼。對了回學生資料，任何一項不對回 null（不說是哪一項）。
+ * 帳號不存在、不是學生、被停用也照樣跑一次 bcrypt，時間上看不出差別。
+ */
+async function verifyChild(studentAccount, studentPassword) {
+  const u = await findUserByIdentifier(studentAccount);
+  const usable = u && u.role === ROLES.STUDENT && u.isActive !== false;
+  const ok = await credentials.verify(studentPassword, usable ? u.passwordHash : null);
+  return ok ? u : null;
+}
+
+// ── 家長註冊 ─────────────────────────────────────────────────────────
+/**
+ * POST /api/auth/register
+ * body: { displayName, account(Email), password, studentAccount, studentPassword }
+ */
 const register = async (req, res) => {
   try {
-    const role = SELF_REGISTER_ROLES.includes(req.body.role) ? req.body.role : ROLES.STUDENT;
-    const displayName = norm(req.body.displayName);
-    const password = String(req.body.password || '');
-    // 學生以帳號登入、家長以 email 登入；兩者都存進保留表確保唯一
-    const account = norm(req.body.account || req.body.email);
-    const email = norm(req.body.email) || null;
-
-    if (!displayName || !password || !account) {
-      return bad(res, 400, '請填寫姓名、帳號與密碼');
+    const body = req.body || {};
+    if (body.role && body.role !== ROLES.PARENT) {
+      return bad(res, 403, '學生帳號由學校建立，不開放自行註冊；請用學校給的學號與密碼登入');
     }
-    if (password.length < 6) {
-      return bad(res, 400, '密碼至少需要 6 個字元');
+    const displayName = norm(body.displayName);
+    const account = key(body.account || body.email);
+    const password = String(body.password || '');
+    const studentAccount = norm(body.studentAccount);
+    const studentPassword = String(body.studentPassword || '');
+
+    if (!displayName || !account || !password) return bad(res, 400, '請填寫姓名、Email 與密碼');
+    if (displayName.length > 40) return bad(res, 400, '姓名最多 40 個字');
+    if (!credentials.isEmail(account) || credentials.checkAccount(account)) {
+      return bad(res, 400, '家長請用 Email 當登入帳號');
+    }
+    const pwError = credentials.checkPassword(password, { account });
+    if (pwError) return bad(res, 400, pwError);
+    if (!studentAccount || !studentPassword) return bad(res, 400, '請填寫孩子的學號與密碼');
+
+    // 先驗孩子帳密，通過了才檢查 Email 有沒有人用：沒有孩子的帳密就試不出哪些 Email 註冊過
+    const student = await verifyChild(studentAccount, studentPassword);
+    if (!student) {
+      markCredentialFailure(res);
+      return bad(res, 401, '孩子的學號或密碼不正確');
     }
 
     const userId = db.collection(COL.users).doc().id;
-    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    const userData = {
+      userId,
+      role: ROLES.PARENT,
+      displayName,
+      account,
+      email: account,
+      passwordHash: await credentials.hash(password),
+      tokenVersion: 0,
+      isActive: true,
+      // 家長沒有幣系統：不建立 esgCoin 欄位
+      // 只存學生 id；學生的班級座號會變，存一份快照只會過期（要用就讀學生本人）
+      boundStudentId: student.id,
+      schoolId: student.schoolId || null,
+      createdAt: serverTime(),
+      lastLoginAt: serverTime(),
+    };
 
-    let userData;
-    let extraWrites = [];
-
-    if (role === ROLES.PARENT) {
-      const binding = {
-        grade: norm(req.body.studentGrade),
-        className: norm(req.body.studentClass),
-        seatNo: norm(req.body.studentSeat),
-        account: norm(req.body.studentAccount),
-      };
-      if (!binding.grade || !binding.className || !binding.seatNo || !binding.account) {
-        return bad(res, 400, '家長註冊需填寫孩子的年級、班級、座號與帳號');
+    // 搶帳號、確認孩子還沒被綁、雙向寫入綁定，全部在同一個 transaction：
+    // 兩位家長同時綁同一個孩子時，只有一位會成功
+    await db.runTransaction(async (tx) => {
+      const indexRef = db.collection(COL.accountIndex).doc(account);
+      const studentRef = db.collection(COL.users).doc(student.id);
+      const [idx, s] = await Promise.all([tx.get(indexRef), tx.get(studentRef)]);
+      if (idx.exists) throw fail(409, '這個 Email 已經註冊過了，請直接登入');
+      if (!s.exists || s.data().role !== ROLES.STUDENT || s.data().isActive === false) {
+        throw fail(409, '孩子的帳號狀態改變了，請重新再試');
       }
-
-      const student = await findUserByIdentifier(binding.account);
-      if (!student) return bad(res, 404, '查無此學生帳號，請確認孩子的帳號');
-      if (student.role !== ROLES.STUDENT) {
-        return bad(res, 400, '綁定的帳號必須是學生');
-      }
-
-      // 四項全對才算驗證通過；任何一項不符都不透露是哪一項（避免被試出名冊）
-      const matched =
-        norm(student.grade) === binding.grade &&
-        norm(student.className) === binding.className &&
-        norm(student.seatNo) === binding.seatNo;
-      if (!matched) {
-        return bad(res, 400, '學生資料不符（年級、班級、座號需與學生帳號一致）');
-      }
-      if (student.parentUserId && student.parentUserId !== userId) {
-        return bad(res, 409, '此學生已綁定家長帳號');
-      }
-
-      userData = {
-        userId,
-        role: ROLES.PARENT,
-        displayName,
-        account,
-        email,
-        passwordHash,
-        isActive: true,
-        // 家長沒有幣系統：不建立 esgCoin 欄位
-        // 只存學生 id；學生的班級座號會變，存一份快照只會過期（要用就讀學生本人）
-        boundStudentId: student.id,
-        schoolId: student.schoolId || null,
-        createdAt: serverTime(),
-        lastLoginAt: serverTime(),
-      };
+      if (s.data().parentUserId) throw fail(409, '這位學生已經綁定家長帳號，如需更換請聯絡學校');
+      tx.set(indexRef, { userId, role: ROLES.PARENT, createdAt: serverTime() });
+      tx.set(db.collection(COL.users).doc(userId), userData);
       // 只在學生身上寫「家長是誰」，不改寫學生的名冊欄位
-      extraWrites.push({
-        ref: db.collection(COL.users).doc(student.id),
-        data: { parentUserId: userId },
-      });
-    } else {
-      const grade = norm(req.body.grade || req.body.studentGrade);
-      const className = norm(req.body.className || req.body.studentClass);
-      const seatNo = norm(req.body.seatNo || req.body.studentSeat);
-      if (!grade || !className || !seatNo) {
-        return bad(res, 400, '學生註冊需填寫年級、班級與座號');
-      }
-
-      const klass = await findClass(grade, className);
-      if (!klass) {
-        return bad(res, 404, `查無 ${grade} 年 ${className} 班，請確認或聯絡老師建立班級`);
-      }
-
-      const seatTaken = await db.collection(COL.users)
-        .where('classId', '==', klass.id)
-        .where('seatNo', '==', seatNo)
-        .limit(1)
-        .get();
-      if (!seatTaken.empty) {
-        return bad(res, 409, '此座號已有人註冊，請確認座號或聯絡老師');
-      }
-
-      userData = {
-        userId,
-        role: ROLES.STUDENT,
-        displayName,
-        account,
-        email,
-        passwordHash,
-        isActive: true,
-        esgCoin: 0,
-        schoolId: klass.schoolId || null,
-        classId: klass.id,
-        grade,
-        className,
-        seatNo,
-        createdAt: serverTime(),
-        lastLoginAt: serverTime(),
-      };
-    }
-
-    // 帳號唯一性由共用函式保證（與管理員建帳號同一套邏輯）
-    try {
-      await createUserWithAccount({ userId, account, userData, extraWrites });
-    } catch (err) {
-      if (err.status === 409) return bad(res, 409, err.message);
-      throw err;
-    }
+      tx.set(studentRef, { parentUserId: userId }, { merge: true });
+    });
 
     return res.status(201).json({
       success: true,
       userId,
-      token: signToken(userData),
+      token: authToken.sign(userId, 0),
       userData: buildUserResponse(userData),
     });
   } catch (error) {
+    if (error.status && error.status < 500) return bad(res, error.status, error.message);
     console.error('註冊失敗:', error);
-    return bad(res, 500, error.message || '註冊失敗');
+    return bad(res, 500, '註冊失敗，請稍後再試');
   }
 };
 
 // ── 登入 ────────────────────────────────────────────────────────────
 const login = async (req, res) => {
   try {
-    // 前端欄位沿用 email；學生可直接填帳號
-    const identifier = norm(req.body.account || req.body.email);
-    const password = String(req.body.password || '');
-
-    if (!identifier || !password) {
-      return bad(res, 400, '請填寫帳號與密碼');
-    }
+    const body = req.body || {};
+    const identifier = norm(body.account || body.email);
+    const password = String(body.password || '');
+    if (!identifier || !password) return bad(res, 400, '請填寫帳號與密碼');
 
     const user = await findUserByIdentifier(identifier);
-    // 帳號不存在與密碼錯誤回同一句，避免被枚舉帳號
-    if (!user || !user.passwordHash) {
+    const ok = await credentials.verify(password, user ? user.passwordHash : null);
+    if (!ok) {
+      markCredentialFailure(res);
       return bad(res, 401, '帳號或密碼錯誤');
     }
-    if (user.isActive === false) {
-      return bad(res, 403, '此帳號已被停用');
-    }
-    const match = await bcrypt.compare(password, user.passwordHash);
-    if (!match) {
-      return bad(res, 401, '帳號或密碼錯誤');
-    }
+    if (user.isActive === false) return bad(res, 403, '此帳號已被停用，請聯絡學校');
 
     await db.collection(COL.users).doc(user.id).update({ lastLoginAt: serverTime() });
 
     return res.status(200).json({
       success: true,
       message: '登入成功',
-      token: signToken({ userId: user.id }),
+      token: authToken.sign(user.id, user.tokenVersion),
       userData: buildUserResponse({ ...user, userId: user.id }),
     });
   } catch (error) {
     console.error('登入失敗:', error);
-    return bad(res, 500, error.message || '登入失敗');
+    return bad(res, 500, '登入失敗，請稍後再試');
   }
 };
 
+/** 登出只在瀏覽器端清掉 token；要讓所有裝置一起失效，請管理員重設密碼。 */
 const logout = async (req, res) => res.status(200).json({ success: true, message: '登出成功' });
 
-module.exports = {
-  register, login, logout,
-  buildUserResponse, findUserByIdentifier, findClass,
-  createUserWithAccount, norm, key, serverTime,
-};
-
 /**
- * POST /auth/verify-student —— 家長註冊前的友善驗證（不建立任何資料）。
+ * POST /api/auth/verify-student —— 家長註冊前先確認孩子的帳密（不建立任何資料）。
+ * body: { studentAccount, studentPassword }
  *
- * 讓家長先按「驗證孩子資料」確認四項對不對，而不是填完整張表才被退回。
- * 回傳的姓名經過遮罩（王○明），足以讓家長確認是自己的孩子，
- * 又不會讓人拿別人的帳號把全名試出來。
+ * 讓家長先確認是不是自己的孩子（回遮罩過的姓名），而不是填完整張表才被退回。
+ * 這支等於「孩子的密碼對不對」的查詢口，所以失敗會跟登入一樣計次。
  */
 const verifyStudent = async (req, res) => {
   try {
-    const grade = norm(req.body.studentGrade);
-    const className = norm(req.body.studentClass);
-    const seatNo = norm(req.body.studentSeat);
-    const account = norm(req.body.studentAccount);
+    const studentAccount = norm(req.body && req.body.studentAccount);
+    const studentPassword = String((req.body && req.body.studentPassword) || '');
+    if (!studentAccount || !studentPassword) return bad(res, 400, '請先填寫孩子的學號與密碼');
 
-    if (!grade || !className || !seatNo || !account) {
-      return bad(res, 400, '請先填寫孩子的年級、班級、座號與帳號');
-    }
-
-    const student = await findUserByIdentifier(account);
-    const matched =
-      student &&
-      student.role === ROLES.STUDENT &&
-      norm(student.grade) === grade &&
-      norm(student.className) === className &&
-      norm(student.seatNo) === seatNo;
-
-    if (!matched) {
-      return res.status(200).json({
-        success: true,
-        verified: false,
-        message: '資料不符，請再確認孩子的年級、班級、座號與帳號',
-      });
+    const student = await verifyChild(studentAccount, studentPassword);
+    if (!student) {
+      markCredentialFailure(res);
+      return res.status(401).json({ success: false, verified: false, message: '孩子的學號或密碼不正確' });
     }
     if (student.parentUserId) {
       return res.status(200).json({
-        success: true,
-        verified: false,
-        alreadyBound: true,
-        message: '這位學生已經綁定過家長帳號了',
+        success: true, verified: false, alreadyBound: true,
+        message: '這位學生已經綁定家長帳號了，如需更換請聯絡學校',
       });
     }
-
-    const name = String(student.displayName || '');
-    const masked = name.length <= 2 ? name : name[0] + '○'.repeat(name.length - 2) + name[name.length - 1];
+    const masked = maskName(student.displayName);
     return res.status(200).json({
       success: true,
       verified: true,
       maskedName: masked,
-      className: student.className,
-      message: `找到 ${grade} 年 ${className} 班 ${seatNo} 號 ${masked}，可以完成註冊`,
+      className: student.className || null,
+      classLabel: classLabel(student.grade, student.className) || null,
+      message: `找到 ${student.className ? classLabel(student.grade, student.className) + ' ' : ''}${masked}，可以完成註冊`,
     });
   } catch (error) {
     console.error('驗證學生資料失敗:', error);
-    return bad(res, 500, error.message || '驗證失敗');
+    return bad(res, 500, '驗證失敗，請稍後再試');
   }
 };
 
-module.exports.verifyStudent = verifyStudent;
+module.exports = {
+  register, login, logout, verifyStudent,
+  buildUserResponse, findUserByIdentifier, findClass,
+  createUserWithAccount, norm, key, serverTime,
+};

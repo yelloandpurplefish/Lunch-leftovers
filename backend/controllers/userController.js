@@ -1,5 +1,6 @@
 const { COIN_HOLDER_ROLES } = require('../config/schema');
 const { isLunchLeader } = require('../middleware/auth');
+const { classLabel } = require('../lib/roster');
 
 /**
  * GET /api/user/profile — 自己的資料。
@@ -29,6 +30,7 @@ const getProfile = async (req, res) => {
         classId: u.classId || null,
         grade: u.grade || null,
         className: u.className || null,
+        classLabel: u.classId ? classLabel(u.grade, u.className) || null : null,
         seatNo: u.seatNo || null,
         esgCoin: holdsCoins ? Number(u.esgCoin || 0) : null,
         isLunchLeader: await isLunchLeader(req.user),

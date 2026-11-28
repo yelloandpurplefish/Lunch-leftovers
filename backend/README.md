@@ -42,7 +42,9 @@ FIREBASE_CLIENT_EMAIL=your-client-email
 FIREBASE_PRIVATE_KEY=your-private-key
 FIREBASE_DATABASE_URL=https://your-project-id.firebaseio.com
 
-JWT_SECRET=your-jwt-secret-key-here
+# 必填，至少 32 字元的亂碼；沒設、太短或照抄範例都會拒絕啟動（只有連模擬器時放行）
+# 產生：node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+JWT_SECRET=
 
 PORT=3000
 NODE_ENV=development
@@ -95,70 +97,44 @@ backend/
 
 ## 🔌 API 端點
 
-### 認證相關
+路由依功能分在 `routes/`，完整清單見上層的 `README.md`；稱重模組的端點見 `DEVICE_API.md`。
 
-- `POST /api/auth/register` - 註冊新使用者
-- `POST /api/auth/login` - 使用者登入
-- `POST /api/auth/logout` - 使用者登出
+### 認證相關（自建帳密，不使用 Google／Firebase 登入）
+
+- `POST /api/auth/login` - 登入（學生用學號、家長用 Email、其他角色用管理員給的帳號）
+- `POST /api/auth/register` - **家長**註冊：要附孩子的學號＋密碼（學生不開放註冊）
+- `POST /api/auth/verify-student` - 家長註冊前先確認孩子的學號＋密碼（回遮罩過的姓名）
+- `POST /api/auth/logout` - 登出（只清前端；要讓所有裝置失效請由管理員重設密碼）
+
+學生帳號只由試算表名冊同步（`POST /api/admin/sync/students`）或管理員建立。
+沒有忘記密碼、也沒有自己改密碼的端點：學生的密碼由試算表或管理員重設，其他人由管理員重設。
 
 ### 使用者相關
 
-- `GET /api/user/profile` - 獲取使用者資料
-- `PUT /api/user/profile` - 更新使用者資料
-- `PUT /api/user/last-login` - 更新最後登入時間
-
-### 任務相關
-
-- `POST /api/task/complete-light-disc` - 完成光盤行動
-- `POST /api/task/claim-leftover-reward` - 領取剩食獎勵
-- `POST /api/task/submit-survey` - 提交問卷
-
-### 抽獎相關
-
-- `POST /api/lottery/spin` - 進行抽獎
-- `GET /api/lottery/history` - 獲取抽獎歷史
-
-### 兌換相關
-
-- `POST /api/exchange/redeem` - 兌換物品
-- `GET /api/exchange/items` - 獲取可兌換物品列表
-- `GET /api/exchange/history` - 獲取兌換歷史
-
-### 排行榜相關
-
-- `GET /api/leaderboard` - 獲取排行榜
-
-### 分析相關
-
-- `POST /api/analysis/submit` - 提交剩食分析
-- `GET /api/analysis/stats` - 獲取剩食統計（管理員）
+- `GET /api/user/profile` - 自己的資料（唯讀）
 
 ## 🔐 認證方式
 
-所有需要認證的 API 都需要在請求標頭中包含 Firebase ID Token：
+登入成功後拿到後端簽的 JWT，之後每個請求都帶：
 
 ```
-Authorization: Bearer <firebase-id-token>
+Authorization: Bearer <登入回傳的 token>
 ```
+
+token 只含 uid 與 tokenVersion，7 天到期。角色、班級、是否停用每個請求都從 `users` 重讀；
+重設密碼時 tokenVersion +1，舊 token 立即失效。
 
 ## 🛡️ 安全性
 
-- 使用 Firebase Authentication 進行使用者認證
-- Helmet 中介軟體保護 HTTP 標頭
-- 速率限制防止濫用
-- CORS 設定限制跨來源請求
-- 所有關鍵邏輯在後端執行
+- 密碼用 bcrypt 雜湊存在 `users`，規則在 `lib/credentials.js`（至少 8 字、不能和帳號相同、擋常見密碼）
+- JWT 規則在 `lib/authToken.js`：固定 HS256；`JWT_SECRET` 沒設、太短或照抄範例時拒絕啟動（只有連模擬器時放行）
+- 登入失敗不透露帳號存不存在；帳密錯誤依「帳號＋IP」與「帳號」計次（`lib/rateLimit.js`）
+- Helmet 安全標頭（CSP 只允許自己的網域）、CORS 限制來源
+- 所有關鍵邏輯在後端執行；Firestore 規則全部拒絕，瀏覽器無法直接讀寫
 
 ## 📊 Firestore 資料表
 
-後端會使用以下 Firestore 集合：
-
-- `users` - 使用者資料
-- `task_records` - 任務記錄
-- `lottery_records` - 抽獎記錄
-- `exchange_records` - 兌換記錄
-- `leftover_analysis` - 剩食分析
-- `reward_items` - 獎勵物品
+集合名稱的唯一來源是 `config/schema.js` 的 `COL`。
 
 ## 🧪 測試 API
 
@@ -168,10 +144,10 @@ Authorization: Bearer <firebase-id-token>
 # 健康檢查
 curl http://localhost:3000/health
 
-# 註冊使用者
-curl -X POST http://localhost:3000/api/auth/register \
+# 登入
+curl -X POST http://localhost:3000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"test@example.com","password":"password123","displayName":"測試使用者"}'
+  -d '{"account":"（學號或家長 Email）","password":"（密碼）"}'
 ```
 
 ## 📝 注意事項

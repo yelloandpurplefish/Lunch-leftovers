@@ -8,11 +8,17 @@
  *
  * 現在：
  *  · 帶有效 token 的請求以「使用者」計次，同一個 NAT 後面的人互不影響
- *  · 沒有 token 的請求（登入、註冊、驗證孩子資料）才以 IP 計次
+ *  · 沒有 token 的請求（登入、家長註冊、驗證孩子帳密）才以 IP 計次
  *  · /api/device 不在這裡計：它有自己依裝置計的限制（routes/device.js）
- *  · 登入**失敗**另外依「帳號＋IP」計次，放寬總量之後仍然擋得住猜密碼
- *
- * 環境變數：RATE_LIMIT_MAX（每人每 15 分鐘，預設 1000）、LOGIN_FAIL_MAX（預設 10）。
+ *  · **帳密錯誤**另外計次，只算真的帳密不對的那幾次（controller 呼叫 markCredentialFailure）：
+ *      同帳號＋同 IP   LOGIN_FAIL_MAX（預設 10）    擋一般的猜密碼
+ *      同帳號、不分 IP  ACCOUNT_FAIL_MAX（預設 30）  換 IP 也擋得住，猜一個人的密碼
+ *    帳號取的是被猜的那個：登入是 account，家長註冊／驗證孩子是 studentAccount——
+ *    用註冊頁猜孩子的密碼，跟直接登入共用同一份額度。
+ *    沒有「同 IP 不分帳號」的上限：學校共用一個 IP，那會讓一個學生故意輸錯就鎖住全校。
+ *  · 家長註冊沒有另外依 IP 限量：每建一個家長帳號都要先通過一位學生的帳密，
+ *    而一位學生只能綁一位家長，大量註冊本來就做不到；限量反而會在家長日
+ *    （大家用學校網路一起註冊）把真的家長擋在外面。
  */
 const rateLimit = require('express-rate-limit');
 const { uidFromToken } = require('../middleware/auth');
@@ -50,21 +56,53 @@ function createApiLimiter() {
   });
 }
 
-function createLoginLimiter() {
+/** controller 判定「帳號或密碼不對」時呼叫；只有這種回應會佔用失敗額度。 */
+function markCredentialFailure(res) {
+  res.locals.credentialFailure = true;
+}
+
+/** 這次請求在猜哪個帳號的密碼。 */
+function targetAccount(req) {
+  const body = req.body || {};
+  return String(body.studentAccount || body.account || body.email || '').trim().toLowerCase().slice(0, 128);
+}
+
+function credentialLimiter({ max, key, message }) {
   return rateLimit({
     windowMs: WINDOW_MS,
-    max: intEnv('LOGIN_FAIL_MAX', 10),
-    // 只算失敗（4xx/5xx）；登入成功不佔額度
+    max,
+    keyGenerator: key,
+    // 先計次，回應後若不是帳密錯誤就退回（欄位沒填、密碼太短這類不算）
     skipSuccessfulRequests: true,
-    keyGenerator: (req) => {
-      const body = req.body || {};
-      const id = String(body.account || body.email || '').trim().toLowerCase();
-      return `login:${id}:${req.ip}`;
-    },
-    message: { success: false, message: '這個帳號登入失敗太多次，請 15 分鐘後再試' },
+    requestWasSuccessful: (req, res) => !res.locals.credentialFailure,
+    message: { success: false, message },
     standardHeaders: true,
     legacyHeaders: false,
   });
 }
 
-module.exports = { createApiLimiter, createLoginLimiter, apiKey, WINDOW_MS };
+/** 掛在登入、家長註冊、驗證孩子帳密上（三者共用同一份額度）。 */
+function createCredentialLimiters() {
+  return [
+    credentialLimiter({
+      max: intEnv('LOGIN_FAIL_MAX', 10),
+      key: (req) => `cred:${targetAccount(req)}:${req.ip}`,
+      message: '這個帳號密碼錯太多次，請 15 分鐘後再試',
+    }),
+    credentialLimiter({
+      max: intEnv('ACCOUNT_FAIL_MAX', 30),
+      key: (req) => `acct:${targetAccount(req)}`,
+      message: '這個帳號最近密碼錯太多次，暫時鎖住 15 分鐘；如果不是你本人在試，請告訴老師',
+    }),
+  ];
+}
+
+/** 舊名稱：只掛在登入上的那一個（測試會用到）。 */
+function createLoginLimiter() {
+  return createCredentialLimiters()[0];
+}
+
+module.exports = {
+  createApiLimiter, createCredentialLimiters, createLoginLimiter,
+  markCredentialFailure, apiKey, WINDOW_MS,
+};

@@ -1,11 +1,8 @@
 const express = require('express');
 const router = express.Router();
-const { testFirebase, createTestUser } = require('../controllers/debugController');
+const { testFirebase } = require('../controllers/debugController');
 
-// 測試 Firebase 連接
+// 只在連模擬器時掛上（server.js 與 lib/runtimeFlags.js）
 router.get('/firebase', testFirebase);
-
-// 創建測試用戶（僅限開發環境）
-router.post('/create-test-user', createTestUser);
 
 module.exports = router;

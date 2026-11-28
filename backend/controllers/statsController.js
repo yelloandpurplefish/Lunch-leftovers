@@ -14,6 +14,7 @@
 const { db } = require('../config/firebase');
 const { COL } = require('../config/schema');
 const { daysAgo, rangeYmd, isYmd } = require('../lib/dates');
+const { targetClassId } = require('../middleware/auth');
 
 const bad = (res, status, message) => res.status(status).json({ success: false, message });
 const round = (v, d = 1) => Math.round(Number(v) * Math.pow(10, d)) / Math.pow(10, d);
@@ -24,7 +25,9 @@ const getLeftoverTrend = async (req, res) => {
     const days = String(req.query.range || 'week').includes('month') ? 30 : 7;
     const since = daysAgo(days - 1);
     const dishId = req.query.dishId ? String(req.query.dishId) : null;
-    const classId = String(req.query.classId || req.user.classId || '');
+    // 只有管理員能指定別班；其他人一律是自己的班（跟稱重、餐盤同一套規則）
+    const classId = targetClassId(req);
+    if (classId === null) return bad(res, 403, '只能看自己班級');
 
     if (scope === 'class' && !classId) return bad(res, 400, '此帳號尚未編入班級');
 
@@ -91,7 +94,8 @@ const getDishRanking = async (req, res) => {
     const scope = req.query.scope === 'school' ? 'school' : 'class';
     const days = String(req.query.range || 'month').includes('week') ? 7 : 30;
     const since = daysAgo(days - 1);
-    const classId = String(req.query.classId || req.user.classId || '');
+    const classId = targetClassId(req);
+    if (classId === null) return bad(res, 403, '只能看自己班級');
     if (scope === 'class' && !classId) return bad(res, 400, '此帳號尚未編入班級');
 
     let q = db.collection(COL.dishLeftovers).where('date', '>=', since);

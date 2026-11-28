@@ -64,8 +64,11 @@ const ROLES = {
 
 const ALL_ROLES = Object.values(ROLES);
 
-/** 可自行註冊的角色（教師/管理員由管理者建立或 seed 產生）。*/
-const SELF_REGISTER_ROLES = [ROLES.STUDENT, ROLES.PARENT];
+/**
+ * 可自行註冊的角色：只有家長（要輸入孩子的學號＋密碼才能綁定）。
+ * 學生由試算表名冊同步或管理員建立；老師、技術員、管理員由管理員建立。
+ */
+const SELF_REGISTER_ROLES = [ROLES.PARENT];
 
 /** 擁有 ESG 幣（累積與消耗）的角色。家長、教師都沒有幣系統。*/
 const COIN_HOLDER_ROLES = [ROLES.STUDENT];
