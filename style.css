@@ -3666,17 +3666,101 @@ html{
     vertical-align:middle;
     border-top:3px solid var(--brand);
 }
-.cr-key.school::before{ border-top:3px dashed #1e88e5; }
+.cr-key.avg::before{ border-top:3px dashed #1e88e5; }
 .cr-wrap{ padding:6px 4px; background:#f7fbf7; border-radius:12px; overflow:hidden; }
 .cr-svg{ display:block; max-width:100%; height:auto; margin:0 auto; }
 .cr-grid{ stroke:#dfe9e1; stroke-width:1; }
 .cr-ylab, .cr-xlab{ font-size:11px; fill:#6b7a72; }
 .cr-line{ fill:none; stroke-linejoin:round; stroke-linecap:round; }
 .cr-line.class{ stroke:var(--brand); stroke-width:2.5; }
-.cr-line.school{ stroke:#1e88e5; stroke-width:2; stroke-dasharray:6 5; }
+.cr-line.avg{ stroke:#1e88e5; stroke-width:2; stroke-dasharray:6 5; }
 .cr-dot.class{ fill:var(--brand); }
-.cr-dot.school{ fill:#fff; stroke:#1e88e5; stroke-width:2; }
+.cr-dot.avg{ fill:#fff; stroke:#1e88e5; stroke-width:2; }
 .cr-val{ font-size:11px; font-weight:bold; fill:var(--brand); }
+.cr-val.avg{ fill:#1e88e5; }
+
+/* ── 同年級各班長條圖（剩餘量、減碳量、光盤率）────────────────────
+   每根長條是一顆按鈕：點了下方換成那一班每天的折線。最後一根年級平均用藍色，
+   跟折線裡年級平均的虛線同色。班很多時整排可以橫向捲動，不會擠到看不清。 */
+.trend-tabs button.active{ background:var(--brand); color:#fff; border-color:var(--brand); }
+.stat-grade{ display:flex; align-items:center; gap:6px; font-size:14px; color:var(--muted); margin-left:auto; }
+.stat-grade select{ padding:6px 10px; border:1px solid #d7dbe0; border-radius:10px; font-size:14px; }
+.sbar-chart{ margin:4px 0 10px; }
+.sbar-plot{
+    display:flex;
+    align-items:stretch;
+    gap:6px;
+    height:220px;
+    padding:10px 8px 6px;
+    background:#f7fbf7;
+    border-radius:12px;
+    overflow-x:auto;
+}
+.sbar-col{
+    flex:1 0 52px;
+    max-width:120px;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    gap:4px;
+    margin:0;
+    padding:4px 2px;
+    background:transparent;
+    color:var(--ink);
+    border:2px solid transparent;
+    border-radius:10px;
+    font-size:12px;
+    box-shadow:none;
+    cursor:pointer;
+}
+.sbar-col:hover{ background:#eaf4ec; transform:none; }
+.sbar-col:focus-visible{ outline:2px solid var(--brand); outline-offset:1px; }
+.sbar-col.selected{ border-color:var(--brand); background:#e6f2e8; }
+.sbar-v{ font-size:12px; font-weight:bold; color:var(--brand); white-space:nowrap; }
+.sbar-col.avg .sbar-v{ color:#1e88e5; }
+.sbar-track{ flex:1; width:100%; min-height:0; display:flex; align-items:flex-end; justify-content:center; }
+.sbar{ display:block; width:70%; max-width:44px; background:var(--brand-2); border-radius:6px 6px 0 0; }
+.sbar-col.avg .sbar{ background:#1e88e5; }
+/* 沒有資料 ≠ 0：虛線空框佔位 */
+.sbar.none{ height:14px; background:transparent; border:2px dashed #c8e6c9; border-bottom:0; }
+.sbar-x{ font-size:12px; color:#555; line-height:1.2; text-align:center; white-space:nowrap; }
+.sbar-x small{ display:block; font-size:10px; color:var(--brand); font-weight:bold; }
+.sbar-col.mine .sbar-x{ font-weight:bold; color:var(--ink); }
+.stat-line:empty{ display:none; }
+.stat-line-title{ margin:6px 0 4px; font-size:14px; font-weight:bold; color:var(--ink); }
+
+/* 今日菜單：依體位的建議打菜量（過輕多打、過重少打） */
+.menu-list li.has-serving{ grid-template-columns:auto 1fr auto auto; }
+.menu-serving{
+    font-size:12px;
+    font-weight:bold;
+    white-space:nowrap;
+    padding:1px 8px;
+    border-radius:999px;
+}
+.menu-serving.more{ color:#1565c0; background:#e3f0fd; }
+.menu-serving.less{ color:#b45309; background:#fff4e5; }
+.menu-serving-hint{ margin-top:6px; }
+
+/* 今日午餐：拍照鍵右邊，上一個有人拍的日子（通常是昨天）各班光盤率與全校平均 */
+.plate-clean-yday{
+    margin-left:auto;
+    display:flex;
+    flex-wrap:wrap;
+    justify-content:flex-end;
+    align-items:baseline;
+    gap:2px 10px;
+    max-width:100%;
+    font-size:13px;
+    color:var(--muted);
+    text-align:right;
+}
+.plate-clean-yday:empty{ display:none; }
+.pcy-title{ font-weight:bold; color:var(--ink); }
+.pcy-item{ white-space:nowrap; }
+.pcy-item b{ color:var(--brand); }
+.pcy-item.mine{ color:var(--ink); font-weight:bold; }
+.pcy-item.avg b{ color:#1e88e5; }
 
 /* 班際排行：ESG 欄靠右對齊，數字好比大小 */
 .class-table{ min-width:0; }

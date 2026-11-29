@@ -153,7 +153,22 @@ function intakeAdvice({ bmi, heightCm, weightKg, age, gender }, settings) {
   };
 }
 
+/**
+ * 依體位建議打菜量（使用者指定）：主食 ±1/8 匙，其他菜 ±1/4 匙；
+ * 過輕多打、過重少打，正常照一般份量（回 null，畫面上不另外標）。
+ */
+const SERVING_STEP = { staple: '1/8' };
+const SERVING_STEP_DEFAULT = '1/4';
+
+function servingAdvice(category, slot) {
+  if (category !== UNDERWEIGHT && category !== OVERWEIGHT) return null;
+  const amount = SERVING_STEP[slot] || SERVING_STEP_DEFAULT;
+  const more = category === UNDERWEIGHT;
+  return { sign: more ? '+' : '-', amount, text: `${more ? '多打' : '少打'} ${amount} 匙` };
+}
+
 module.exports = {
+  servingAdvice,
   TABLE,
   UNDERWEIGHT,
   NORMAL,

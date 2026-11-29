@@ -195,8 +195,8 @@ function logout(message) {
 function clearUserContent() {
     const ids = ['plateResult', 'plateRecent', 'plateTiers', 'classPlateList', 'classPlateSummary',
         'childStatus', 'weighQueue', 'recordStatus', 'recordSummary', 'supportDishList', 'supportMeta',
-        'heroBoardList', 'heroMine', 'classBoardList', 'classMine', 'trendToday', 'trendChart', 'trendStats',
-        'cleanChart', 'cleanStats', 'shopList', 'menuToday', 'intakePanel',
+        'heroBoardList', 'heroMine', 'classBoardList', 'classMine', 'trendToday', 'leftoverBars', 'leftoverLine',
+        'carbonBars', 'carbonLine', 'cleanBars', 'cleanLine', 'plateCleanYday', 'shopList', 'menuToday', 'intakePanel',
         'surveyDisplay', 'parentSignInResult', 'techDeviceList', 'techHealth', 'lastRefreshed'];
     ids.forEach((id) => {
         const el = document.getElementById(id);
@@ -207,7 +207,7 @@ function clearUserContent() {
     if (rank) { rank.textContent = '—'; rank.title = '本週全校'; }
     const tt = document.getElementById('trendToday');
     if (tt) tt.className = 'trend-today';
-    lastCleanData = null;
+    resetStats();
     ['loginPassword', 'registerPassword', 'registerConfirmPassword', 'parentStudentPassword',
         'parentComment', 'surveyReason'].forEach((id) => {
         const el = document.getElementById(id);
@@ -563,14 +563,25 @@ function renderTodayMenu(data) {
         return;
     }
 
+    // 建議打菜量由後端依體位給（過輕多打、過重少打；主食 1/8 匙、其他 1/4 匙），正常就不標
+    const serving = (d) => (d.serving
+        ? `<span class="menu-serving ${d.serving.sign === '+' ? 'more' : 'less'}" title="依體位建議${escapeAttr(d.serving.text)}">`
+          + `${d.serving.sign === '+' ? '+' : '−'}${escapeText(d.serving.amount)} 匙</span>`
+        : '');
+    const advised = (data.dishes || []).some((d) => d.serving);
+    const intake = data.intake || {};
+    const more = intake.category === '過輕';
     box.innerHTML = '<ul class="menu-list">'
         + (data.dishes || []).map((d) => `
-            <li>
+            <li class="${advised ? 'has-serving' : ''}">
                 <span class="menu-slot">${escapeText(d.label)}</span>
                 <span class="menu-dish">${SLOT_ICON[d.slot] || '🍽️'} ${escapeText(d.name)}</span>
+                ${advised ? serving(d) || '<span></span>' : ''}
                 ${d.portionG ? `<span class="menu-portion">${d.portionG} g</span>` : ''}
             </li>`).join('')
         + '</ul>'
+        + (advised ? `<p class="field-hint menu-serving-hint">依${intake.forName ? escapeText(intake.forName) + ' 的' : '你的'}體位（${escapeText(intake.category)}）建議打菜：`
+            + `主食${more ? '多' : '少'}打 1/8 匙，其他菜${more ? '多' : '少'}打 1/4 匙。</p>` : '')
         + (data.note ? '<p class="field-hint">' + escapeText(data.note) + '</p>' : '');
 }
 
@@ -617,7 +628,7 @@ function renderIntake(intake) {
                 ? `（依 ${intake.age} 歲${intake.gender === 'female' ? '女' : '男'}生的建議值判定）`
                 : '（查無年齡或性別，使用全校共用界線估算）'}
         </p>
-        <p class="field-hint">這是**一餐**的建議量，不是一整天。</p>`;
+        <p class="field-hint">這是<strong>一餐</strong>的建議量，不是一整天。</p>`;
 }
 
 // 獲取有效的 JWT Token
@@ -735,6 +746,27 @@ async function loadMyRank() {
             : `本週還沒有獲得幣，全校共 ${total} 人`;
     } catch (error) {
         el.textContent = '—';
+    }
+}
+
+/**
+ * 「今日午餐」拍照鍵右邊：上一個有人拍餐盤的日子（通常是昨天），全校各班的光盤率與全校平均。
+ * 全校平均是各班光盤率的平均，跟光盤率長條圖同一套算法。
+ */
+async function loadCleanYesterday() {
+    const box = document.getElementById('plateCleanYday');
+    if (!box) return;
+    try {
+        const d = await apiRequest('/stats/clean-yesterday', 'GET');
+        if (!d.success) { box.innerHTML = ''; return; }
+        if (!d.date) { box.innerHTML = '<span class="pcy-title">最近 7 天沒有人拍餐盤</span>'; return; }
+        const when = d.isYesterday ? '昨日' : d.date.slice(5).replace('-', '/') + ' ';
+        const pct = (v) => (v === null ? '—' : `${v}%`);
+        box.innerHTML = `<span class="pcy-title">${when}光盤率</span>`
+            + d.classes.map((c) => `<span class="pcy-item${c.mine ? ' mine' : ''}">${escapeText(c.classLabel)} <b>${pct(c.rate)}</b></span>`).join('')
+            + `<span class="pcy-item avg">全校平均 <b>${pct(d.schoolAvg)}</b></span>`;
+    } catch (error) {
+        box.innerHTML = '';
     }
 }
 
@@ -2192,6 +2224,7 @@ function applyRoleView() {
         ['ranking', ['student', 'teacher', 'admin']],
         ['classRanking', ['student', 'teacher', 'admin']],
         ['trend', ['student', 'teacher', 'admin']],
+        ['carbon', ['student', 'teacher', 'admin']],
         ['cleanRate', ['student', 'teacher', 'admin']],
         ['shop', ['student']],
         ['survey', ['student']],
@@ -2239,14 +2272,14 @@ function applyRoleView() {
 
 const ROLE_PANEL_ORDER = {
     // 學生兼午餐長：紀錄 →（紀錄完最常接著找別班補菜）支援 → 其餘學生區塊
-    lunch_leader: ['leader', 'supportTaskCard', 'home', 'shop', 'ranking', 'classRanking', 'trend', 'cleanRate', 'survey'],
+    lunch_leader: ['leader', 'supportTaskCard', 'home', 'shop', 'ranking', 'classRanking', 'trend', 'carbon', 'cleanRate', 'survey'],
     // 老師：先看本班今天的餐盤結果
-    teacher: ['teacher', 'home', 'supportTaskCard', 'ranking', 'classRanking', 'trend', 'cleanRate'],
+    teacher: ['teacher', 'home', 'supportTaskCard', 'ranking', 'classRanking', 'trend', 'carbon', 'cleanRate'],
     // 學生：看自己的幣與午餐狀況，然後才是兌換
-    student: ['home', 'supportTaskCard', 'shop', 'ranking', 'classRanking', 'trend', 'cleanRate', 'survey'],
+    student: ['home', 'supportTaskCard', 'shop', 'ranking', 'classRanking', 'trend', 'carbon', 'cleanRate', 'survey'],
     parent: ['parentZone'],
     technician: ['techZone'],
-    admin: ['adminZone', 'techZone', 'home', 'supportTaskCard', 'ranking', 'classRanking', 'trend', 'cleanRate'],
+    admin: ['adminZone', 'techZone', 'home', 'supportTaskCard', 'ranking', 'classRanking', 'trend', 'carbon', 'cleanRate'],
 };
 
 /** 底部導覽也跟著同一套優先順序，避免畫面順序與導覽順序不一致。 */
@@ -2285,11 +2318,11 @@ async function loadRoleData() {
     if (role === 'parent') return loadChildStatus();
     if (role === 'technician') return loadDevices();   // 技術員只管硬體，不載入學生相關資料
 
-    const tasks = [loadSupportDishes(), loadHeroBoard(), loadClassBoard(), loadTrend(), loadCleanRate()];
+    const tasks = [loadSupportDishes(), loadHeroBoard(), loadClassBoard(), loadStats()];
     if (role === 'admin') tasks.push(refreshAdminActive(), loadDevices());
     if (role === 'teacher') tasks.push(loadClassPlates());
     if (isLeader) tasks.push(loadRecordToday().then(() => loadWeighQueue()));
-    if (role === 'student') tasks.push(loadPlateToday(), loadShopItems(), loadMyRank());
+    if (role === 'student') tasks.push(loadPlateToday(), loadShopItems(), loadMyRank(), loadCleanYesterday());
     await Promise.all(tasks);
 }
 
@@ -2803,28 +2836,276 @@ function togglePassword(el) {
 }
 
 // ============================================================
-// 剩餘量變化（取代原本沒有資料來源的長條圖）
+// 剩餘量變化、減碳量、光盤率：同年級各班的長條圖，點一根看折線
 // ============================================================
+//
+// 三張圖都來自 GET /api/stats/grade：每班一根（期間內每天的值取平均），最後一根是年級平均。
+// 點一根長條，下方換成那一班（或年級平均）每天的折線，再疊上年級平均的虛線當參考。
+// 三個區塊各自記住期間（近 7／30 天）與選到哪一班；同一個期間的資料只抓一次。
+// 管理員沒有固定的年級，剩餘量區塊多一個年級選單，三張圖一起切。
 
-async function loadTrend(el) {
-    const scope = (el && el.dataset.scope) || 'class';
-    const range = (el && el.dataset.range) || 'week';
-    const box = document.getElementById('trendChart');
-    const stats = document.getElementById('trendStats');
-    if (!box) return;
-    box.innerHTML = '<p>載入中...</p>';
-    try {
-        const data = await apiRequest(`/stats/leftover-trend?scope=${scope}&range=${range}`, 'GET');
-        if (!data.success) {
-            box.innerHTML = `<p>${data.message || '載入失敗'}</p>`;
-            if (stats) stats.textContent = '';
-            return;
-        }
-        renderTrendToday(data.today, scope);
-        renderTrendChart(data);
-    } catch (error) {
-        box.innerHTML = '<p>載入失敗</p>';
+const STAT_SECTIONS = {
+    leftover: { bars: 'leftoverBars', line: 'leftoverLine', name: '人均剩食', unit: ' g', digits: 1 },
+    carbon: { bars: 'carbonBars', line: 'carbonLine', name: '人均減碳量', unit: ' g CO₂e', digits: 1 },
+    clean: { bars: 'cleanBars', line: 'cleanLine', name: '光盤率', unit: '%', digits: 0, max: 100 },
+};
+const STAT_AVG = '__avg__';
+const statState = {
+    grade: null,
+    sections: {
+        leftover: { range: 'week', selected: null, data: null },
+        carbon: { range: 'week', selected: null, data: null },
+        clean: { range: 'week', selected: null, data: null },
+    },
+};
+const statCache = new Map();
+
+/** 登出、換人：選到的班、期間、年級都回到預設。 */
+function resetStats() {
+    statCache.clear();
+    statState.grade = null;
+    Object.values(statState.sections).forEach((s) => { s.range = 'week'; s.selected = null; s.data = null; });
+    const wrap = document.getElementById('statGradeWrap');
+    if (wrap) wrap.classList.add('hidden');
+}
+
+/** 同一個年級＋期間只打一次 API（三張圖共用）；失敗的不留在快取裡。 */
+function gradeStats(range) {
+    const key = `${statState.grade || ''}|${range}`;
+    if (!statCache.has(key)) {
+        const q = `/stats/grade?range=${range}` + (statState.grade ? `&grade=${encodeURIComponent(statState.grade)}` : '');
+        statCache.set(key, apiRequest(q, 'GET').then(
+            (d) => { if (!d.success) statCache.delete(key); return d; },
+            (e) => { statCache.delete(key); throw e; }));
     }
+    return statCache.get(key);
+}
+
+/** 登入與重新整理：清掉舊資料，三張圖一起重抓。 */
+async function loadStats() {
+    statCache.clear();
+    await Promise.all(Object.keys(STAT_SECTIONS).map((s) => renderStatSection(s)));
+}
+
+const statFmt = (section, v) => (v === null || v === undefined ? '—'
+    : `${STAT_SECTIONS[section].digits ? v : Math.round(v)}${STAT_SECTIONS[section].unit}`);
+const statMd = (d) => d.slice(5).replace('-', '/');
+
+async function renderStatSection(section) {
+    const cfg = STAT_SECTIONS[section];
+    const st = statState.sections[section];
+    const bars = document.getElementById(cfg.bars);
+    const line = document.getElementById(cfg.line);
+    if (!bars) return;
+    markStatRange(section, st.range);
+    if (!st.data) bars.innerHTML = '<p>載入中...</p>';
+    let data;
+    try {
+        data = await gradeStats(st.range);
+    } catch (error) {
+        bars.innerHTML = '<p>載入失敗</p>';
+        return;
+    }
+    if (!data.success) {
+        st.data = null;
+        bars.innerHTML = `<p>${escapeText(data.message || '載入失敗')}</p>`;
+        if (line) line.innerHTML = '';
+        if (section === 'leftover') renderTrendToday(null);
+        return;
+    }
+    if (data.grades) fillStatGrades(data.grades, data.grade);
+    if (!statState.grade && data.grade) statState.grade = data.grade;
+    st.data = data;
+    if (!data.classes.length) {
+        bars.innerHTML = '<p>這個年級還沒有班級</p>';
+        if (line) line.innerHTML = '';
+        if (section === 'leftover') renderTrendToday(null);
+        return;
+    }
+    // 預設選自己的班；換了年級、原本選的班不在這個年級就回到預設
+    const valid = st.selected === STAT_AVG || data.classes.some((c) => c.classId === st.selected);
+    if (!valid) st.selected = data.myClassId || STAT_AVG;
+    drawStatSection(section);
+}
+
+function drawStatSection(section) {
+    renderStatBars(section);
+    renderStatLine(section);
+    if (section === 'leftover') renderSelectedToday();
+}
+
+/** 期間按鈕標出目前選的是哪一個。 */
+function markStatRange(section, range) {
+    document.querySelectorAll(`[data-action="setStatRange"][data-section="${section}"]`).forEach((b) => {
+        const on = b.dataset.range === range;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', String(on));
+    });
+}
+
+function fillStatGrades(grades, current) {
+    const wrap = document.getElementById('statGradeWrap');
+    const sel = document.getElementById('statGrade');
+    if (!wrap || !sel) return;
+    sel.innerHTML = grades.map((g) => `<option value="${escapeAttr(g)}" ${g === current ? 'selected' : ''}>${escapeText(g)} 年級</option>`).join('');
+    wrap.classList.toggle('hidden', grades.length === 0);
+}
+
+function renderStatBars(section) {
+    const cfg = STAT_SECTIONS[section];
+    const st = statState.sections[section];
+    const data = st.data;
+    const box = document.getElementById(cfg.bars);
+    if (!box || !data) return;
+    const cols = data.classes.map((c) => ({ id: c.classId, label: c.shortLabel, full: c.classLabel, v: c[section].avg, mine: c.mine }))
+        .concat([{ id: STAT_AVG, label: '平均', full: data.average.label, v: data.average[section].avg, avg: true }]);
+    const max = cfg.max || Math.max(1, ...cols.map((c) => c.v || 0));
+    const days = data.dates.length;
+    box.innerHTML = `<div class="sbar-plot" role="group" aria-label="${escapeAttr(`${data.gradeLabel || ''}各班近 ${days} 天的${cfg.name}，點一班看每天的變化`)}">`
+        + cols.map((c) => {
+            const h = c.v === null ? 0 : Math.max(3, Math.round((c.v / max) * 100));
+            const on = st.selected === c.id;
+            return `<button type="button" class="sbar-col${c.avg ? ' avg' : ''}${c.mine ? ' mine' : ''}${on ? ' selected' : ''}"
+                        data-action="selectStatClass" data-section="${section}" data-class="${escapeAttr(c.id)}"
+                        aria-pressed="${on}" title="${escapeAttr(`${c.full}：${statFmt(section, c.v)}（點一下看每天的變化）`)}">
+                        <span class="sbar-v">${c.v === null ? '—' : (cfg.digits ? c.v : Math.round(c.v)) + (section === 'clean' ? '%' : '')}</span>
+                        <span class="sbar-track">${c.v === null
+                            ? '<span class="sbar none" title="沒有資料"></span>'
+                            : `<span class="sbar" data-bar-height="${h}"></span>`}</span>
+                        <span class="sbar-x">${escapeText(c.label)}${c.mine ? '<small>本班</small>' : ''}</span>
+                    </button>`;
+        }).join('')
+        + '</div>';
+    applyBarSizes(box);
+}
+
+/** 長條的刻度上限：取 1、2、5 的倍數，切 4 格。 */
+function statNiceMax(values) {
+    const m = Math.max(0, ...values.filter((v) => v !== null));
+    if (m <= 0) return 4;
+    const raw = (m * 1.05) / 4;
+    const p = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = [1, 2, 5, 10].map((k) => k * p).find((s) => s >= raw);
+    return step * 4;
+}
+
+function renderStatLine(section) {
+    const cfg = STAT_SECTIONS[section];
+    const st = statState.sections[section];
+    const data = st.data;
+    const box = document.getElementById(cfg.line);
+    if (!box || !data) return;
+    const isAvg = st.selected === STAT_AVG;
+    const row = isAvg ? null : data.classes.find((c) => c.classId === st.selected);
+    const avg = data.average[section];
+    const avgLabel = data.average.label;
+    const fmt = (v) => statFmt(section, v);
+
+    const series = [];
+    if (row) {
+        series.push({
+            cls: 'class', label: row.classLabel, values: row[section].daily,
+            tip: (i, v) => {
+                const d = section === 'clean' ? row.clean.detail[i] : null;
+                return `${statMd(data.dates[i])} ${row.classLabel} ${fmt(v)}`
+                    + (d ? `（光盤 ${d.clean}／${row.size} 人，拍了 ${d.scanned} 人）` : '');
+            },
+        });
+    }
+    series.push({
+        cls: 'avg', label: avgLabel, values: avg.daily,
+        tip: (i, v) => `${statMd(data.dates[i])} ${avgLabel} ${fmt(v)}`
+            + (section === 'clean' ? `（${avg.classes[i]} 班有資料）` : ''),
+    });
+
+    const who = row ? row.classLabel : avgLabel;
+    const title = `${who}・近 ${data.dates.length} 天每天的${cfg.name}`;
+    if (series.every((s) => s.values.every((v) => v === null))) {
+        box.innerHTML = `<p class="stat-line-title">${escapeText(title)}</p><p class="field-hint">這段期間還沒有資料</p>`;
+        return;
+    }
+    const max = cfg.max || statNiceMax(series.flatMap((s) => s.values));
+    box.innerHTML = `<p class="stat-line-title">${escapeText(title)}</p>`
+        + `<div class="cr-legend">${series.map((s) => `<span class="cr-key ${s.cls}">${escapeText(s.label)}</span>`).join('')}</div>`
+        + `<div class="cr-wrap">${statLineSvg(statWidth(section), data.dates, series, max, cfg, title)}</div>`;
+}
+
+/**
+ * 折線要畫多寬：量同一個區塊裡長條圖的寬度。折線區第一次畫之前是空的（不佔位、量不到），
+ * 用它量會退回預設寬度，再被 .food-chart svg 拉滿整列，字就跟著放大。
+ */
+function statWidth(section) {
+    const cfg = STAT_SECTIONS[section];
+    const line = document.getElementById(cfg.line);
+    const bars = document.getElementById(cfg.bars);
+    return (line && line.clientWidth) || (bars && bars.clientWidth) || 640;
+}
+
+/**
+ * 折線圖（SVG）。依容器實際寬度畫（1 單位＝1px），手機上字不會跟著縮小。
+ * 沒資料的日子是 null：線在那裡斷開，不畫成 0。
+ */
+function statLineSvg(width, dates, series, max, cfg, label) {
+    const W = Math.max(280, Math.round(width - 8));
+    const H = 220, L = 52, R = 26, T = 26, B = 30;     // 上面留給單位（g CO₂e 比較長）；高度不超過手機版的 220px 上限
+    const n = dates.length;
+    const x = (i) => L + (n === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (n - 1));
+    const y = (v) => T + ((max - v) * (H - T - B)) / max;
+    const f = (v) => Math.round(v * 10) / 10;
+    const tick = (v) => `${Number(v.toFixed(2))}${cfg.unit === '%' ? '%' : ''}`;
+
+    const grid = [0, 1, 2, 3, 4].map((k) => (max * k) / 4).map((v) => `
+        <line class="cr-grid" x1="${L}" x2="${W - R}" y1="${f(y(v))}" y2="${f(y(v))}"></line>
+        <text class="cr-ylab" x="${L - 6}" y="${f(y(v) + 4)}" text-anchor="end">${tick(v)}</text>`).join('');
+    // 日期標籤從今天往回每隔 step 天標一個，至少隔 44px，30 天的圖不會擠成一團
+    const step = Math.max(1, Math.ceil(n / Math.max(2, Math.floor((W - L - R) / 44))));
+    const xlab = dates.map((d, i) => ((n - 1 - i) % step === 0
+        ? `<text class="cr-xlab" x="${f(x(i))}" y="${H - 9}" text-anchor="middle">${statMd(d)}</text>` : '')).join('');
+    const unitLab = `<text class="cr-ylab" x="4" y="12">${escapeText(cfg.unit.trim())}</text>`;
+
+    const draw = (s) => {
+        const segs = [];
+        let cur = [];
+        s.values.forEach((v, i) => {
+            if (v === null) { if (cur.length) segs.push(cur); cur = []; return; }
+            cur.push([f(x(i)), f(y(v))]);
+        });
+        if (cur.length) segs.push(cur);
+        const lines = segs.filter((sg) => sg.length > 1)
+            .map((sg) => `<polyline class="cr-line ${s.cls}" points="${sg.map((q) => q.join(',')).join(' ')}"></polyline>`).join('');
+        const dots = s.values.map((v, i) => (v === null ? '' : `
+            <circle class="cr-dot ${s.cls}" cx="${f(x(i))}" cy="${f(y(v))}" r="${s.cls === 'class' ? 4 : 3.5}">
+                <title>${escapeText(s.tip(i, v))}</title></circle>`)).join('');
+        return lines + dots;
+    };
+    // 7 天的圖在第一條線（選到的班）的點上標數字；30 天太密就只靠滑過看。
+    // 平均線的點剛好在正上方附近時，數字改放到點的下面，才不會疊在一起
+    const first = series[0];
+    const other = series[1];
+    const labelY = (v, i) => {
+        const yy = y(v);
+        const o = other && other.values[i] !== null ? y(other.values[i]) : null;
+        const crowded = o !== null && o < yy && yy - o < 20;
+        return crowded ? Math.min(H - B - 4, yy + 17) : Math.max(T + 10, yy - 9);
+    };
+    const values = n <= 10 ? first.values.map((v, i) => (v === null ? '' : `
+        <text class="cr-val ${first.cls}" x="${f(x(i))}" y="${f(labelY(v, i))}" text-anchor="middle">${cfg.digits ? v : Math.round(v)}</text>`)).join('') : '';
+
+    return `<svg class="cr-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${escapeAttr(label)}">
+            ${grid}${xlab}${unitLab}
+            ${series.slice().reverse().map(draw).join('')}
+            ${values}
+        </svg>`;
+}
+
+/** 剩餘量區塊的「今日剩餘量」框跟著選到的班（或年級平均）。 */
+function renderSelectedToday() {
+    const st = statState.sections.leftover;
+    const data = st.data;
+    if (!data) return renderTrendToday(null);
+    if (st.selected === STAT_AVG) return renderTrendToday(data.average.today, data.average.label, true);
+    const row = data.classes.find((c) => c.classId === st.selected);
+    return renderTrendToday(row ? row.today : null, row ? row.classLabel : '', false);
 }
 
 /**
@@ -2832,14 +3113,12 @@ async function loadTrend(el) {
  * 比較少（或持平）→ 綠框、綠字；比較多 → 紅框、紅字；沒得比 → 不上色。
  * 人均只算已經按下「完成紀錄」的班，量到一半的數字不拿來比。
  */
-function renderTrendToday(t, scope) {
+function renderTrendToday(t, label, isAverage) {
     const box = document.getElementById('trendToday');
     if (!box) return;
     box.className = 'trend-today';
     if (!t) { box.innerHTML = ''; return; }
-    const who = scope === 'school' ? '全校' : '本班';
-    const head = `<div class="tt-head">今日剩餘量・${who}</div>`;
-    const md = (d) => d.slice(5).replace('-', '/');
+    const head = `<div class="tt-head">今日剩餘量・${escapeText(label)}</div>`;
 
     if (t.perCapitaG === null) {
         box.innerHTML = head + `<p class="tt-empty">${t.status === 'measuring'
@@ -2853,7 +3132,7 @@ function renderTrendToday(t, scope) {
     let chip = '';
     let versus = '前面沒有可以比較的紀錄';
     if (c) {
-        const when = c.isYesterday ? '昨日' : md(c.date);
+        const when = c.isYesterday ? '昨日' : statMd(c.date);
         versus = `較${when}（人均 ${c.perCapitaG} g）`;
         if (c.changePct === null) {
             tone = 'bad';                               // 上次 0 g、今天有剩：一定是變多，只是算不出百分比
@@ -2866,7 +3145,7 @@ function renderTrendToday(t, scope) {
     }
     if (tone) box.classList.add(tone);
 
-    const scale = scope === 'school'
+    const scale = isAverage
         ? `已完成 ${t.classesDone} 班${t.classesMeasuring ? `，還有 ${t.classesMeasuring} 班在量` : ''}`
         : `全班共 ${Math.round(t.leftoverG)} g、${t.servings} 份`;
     box.innerHTML = head + `
@@ -2878,154 +3157,36 @@ function renderTrendToday(t, scope) {
         <p class="tt-sub">${versus}　·　${scale}</p>`;
 }
 
-function renderTrendChart(data) {
-    const box = document.getElementById('trendChart');
-    const stats = document.getElementById('trendStats');
-    const points = data.points || [];
-    const measured = points.filter((p) => p.leftoverG !== null);
-
-    if (!measured.length) {
-        box.innerHTML = '<p>這段期間還沒有量測紀錄</p>';
-        if (stats) stats.textContent = '';
-        return;
-    }
-
-    const max = Math.max.apply(null, measured.map((p) => p.leftoverG)) || 1;
-    box.innerHTML = '<div class="trend-bars">' + points.map((p) => {
-        const label = p.date.slice(5).replace('-', '/');
-        if (p.leftoverG === null) {
-            // 沒量測 ≠ 剩 0，畫成虛線佔位才不會誤導
-            return `<div class="trend-col"><div class="trend-bar none" title="沒有量測"></div>
-                    <span class="trend-x">${label}</span></div>`;
-        }
-        const h = Math.max(4, Math.round((p.leftoverG / max) * 100));
-        return `<div class="trend-col">
-                    <span class="trend-v">${Math.round(p.leftoverG)}</span>
-                    <div class="trend-bar" data-bar-height="${h}" title="${p.remainingPct}%"></div>
-                    <span class="trend-x">${label}</span>
-                </div>`;
-    }).join('') + '</div>';
-    // 長條高度是資料驅動的，插入 DOM 後才能用 CSSOM 套上去（見 applyBarSizes）
-    applyBarSizes(box);
-
-    if (stats) {
-        stats.textContent = `量測 ${data.stats.measuredDays} 天　平均 ${data.stats.avgLeftoverG} g`
-            + (data.stats.bestDay ? `　最少：${data.stats.bestDay}` : '')
-            + (data.stats.worstDay ? `　最多：${data.stats.worstDay}` : '');
-    }
+function setStatRange(el) {
+    const section = el.dataset.section;
+    if (!STAT_SECTIONS[section]) return;
+    statState.sections[section].range = el.dataset.range === 'month' ? 'month' : 'week';
+    return renderStatSection(section);
 }
 
-
-// ============================================================
-// 光盤率變化（本班＋全校平均，同一張折線圖）
-// ============================================================
-//
-// 光盤率＝餐盤剩 0–3% 的人數 ÷ 全班在籍學生數，由後端算好。
-// 沒有人拍的日子是 null：線在那裡斷開，不畫成 0。
-// SVG 依容器的實際寬度畫（1 單位＝1px），手機上字才不會跟著縮到看不見。
-
-let cleanRange = 'week';
-let lastCleanData = null;
-
-async function loadCleanRate(el) {
-    if (el && el.dataset && el.dataset.range) cleanRange = el.dataset.range;
-    const box = document.getElementById('cleanChart');
-    const stats = document.getElementById('cleanStats');
-    if (!box) return;
-    if (!lastCleanData) box.innerHTML = '<p>載入中...</p>';
-    try {
-        const data = await apiRequest(`/stats/clean-rate?range=${cleanRange}`, 'GET');
-        if (!data.success) {
-            lastCleanData = null;
-            box.innerHTML = `<p>${escapeText(data.message || '載入失敗')}</p>`;
-            if (stats) stats.textContent = '';
-            return;
-        }
-        lastCleanData = data;
-        renderCleanChart(data);
-    } catch (error) {
-        box.innerHTML = '<p>載入失敗</p>';
-    }
+function selectStatClass(el) {
+    const section = el.dataset.section;
+    const st = statState.sections[section];
+    if (!st || !st.data) return;
+    st.selected = el.dataset.class;
+    drawStatSection(section);
 }
 
-function renderCleanChart(data) {
-    const box = document.getElementById('cleanChart');
-    const stats = document.getElementById('cleanStats');
-    if (!box) return;
-    const pts = data.points || [];
-    const hasClass = Boolean(data.classId);
-    if (!pts.some((p) => p.classRate !== null || p.schoolRate !== null)) {
-        box.innerHTML = '<p>這段期間還沒有人拍餐盤</p>';
-        if (stats) stats.textContent = '';
-        return;
-    }
-
-    const W = Math.max(280, Math.round((box.clientWidth || 640) - 8));
-    const H = 220, L = 42, R = 26, T = 16, B = 30;     // 右邊留到最後一個日期標籤的一半寬
-    const n = pts.length;
-    const x = (i) => L + (n === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (n - 1));
-    const y = (v) => T + ((100 - v) * (H - T - B)) / 100;
-    const md = (d) => d.slice(5).replace('-', '/');
-    const f = (v) => Math.round(v * 10) / 10;
-
-    const grid = [0, 25, 50, 75, 100].map((v) => `
-        <line class="cr-grid" x1="${L}" x2="${W - R}" y1="${f(y(v))}" y2="${f(y(v))}"></line>
-        <text class="cr-ylab" x="${L - 6}" y="${f(y(v) + 4)}" text-anchor="end">${v}%</text>`).join('');
-    // 日期標籤從今天往回每隔 step 天標一個，至少隔 44px，30 天的圖不會擠成一團
-    const step = Math.max(1, Math.ceil(n / Math.max(2, Math.floor((W - L - R) / 44))));
-    const xlab = pts.map((p, i) => ((n - 1 - i) % step === 0
-        ? `<text class="cr-xlab" x="${f(x(i))}" y="${H - 9}" text-anchor="middle">${md(p.date)}</text>` : '')).join('');
-
-    const series = (key, cls, tip) => {
-        let segs = [];
-        let cur = [];
-        pts.forEach((p, i) => {
-            if (p[key] === null) { if (cur.length) segs.push(cur); cur = []; return; }
-            cur.push([f(x(i)), f(y(p[key]))]);
-        });
-        if (cur.length) segs.push(cur);
-        const lines = segs.filter((sg) => sg.length > 1)
-            .map((sg) => `<polyline class="cr-line ${cls}" points="${sg.map((q) => q.join(',')).join(' ')}"></polyline>`).join('');
-        const dots = pts.map((p, i) => (p[key] === null ? '' : `
-            <circle class="cr-dot ${cls}" cx="${f(x(i))}" cy="${f(y(p[key]))}" r="${cls === 'class' ? 4 : 3.5}">
-                <title>${escapeText(tip(p))}</title></circle>`)).join('');
-        return lines + dots;
-    };
-    const classTip = (p) => `${md(p.date)} 本班 ${p.classRate}%（光盤 ${p.classClean}／${data.classSize} 人，拍了 ${p.classScanned} 人）`;
-    const schoolTip = (p) => `${md(p.date)} 全校平均 ${p.schoolRate}%（${p.schoolClasses} 班有資料）`;
-    // 7 天的圖在本班的點上標數字；30 天太密就只靠滑過看
-    const values = hasClass && n <= 10 ? pts.map((p, i) => (p.classRate === null ? '' : `
-        <text class="cr-val" x="${f(x(i))}" y="${f(Math.max(T + 10, y(p.classRate) - 9))}" text-anchor="middle">${p.classRate}%</text>`)).join('') : '';
-
-    const label = `光盤率變化：${hasClass ? `本班平均 ${data.stats.classAvg == null ? '—' : data.stats.classAvg + '%'}，` : ''}`
-        + `全校平均 ${data.stats.schoolAvg == null ? '—' : data.stats.schoolAvg + '%'}`;
-    box.innerHTML = `
-        <div class="cr-legend">
-            ${hasClass ? `<span class="cr-key class">本班${data.classLabel ? `（${escapeText(data.classLabel)}）` : ''}</span>` : ''}
-            <span class="cr-key school">全校平均</span>
-        </div>
-        <div class="cr-wrap">
-            <svg class="cr-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${escapeAttr(label)}">
-                ${grid}${xlab}
-                ${series('schoolRate', 'school', schoolTip)}
-                ${hasClass ? series('classRate', 'class', classTip) : ''}
-                ${values}
-            </svg>
-        </div>`;
-
-    if (stats) {
-        stats.textContent = (hasClass
-            ? `本班平均 ${data.stats.classAvg == null ? '—' : data.stats.classAvg + '%'}（有拍的 ${data.stats.classDays} 天，全班 ${data.classSize} 人）　`
-            : '')
-            + `全校平均 ${data.stats.schoolAvg == null ? '—' : data.stats.schoolAvg + '%'}`;
-    }
+/** 管理員換年級：三張圖一起換，選到的班回到預設。 */
+function setStatGrade(el) {
+    if (!el.value || el.value === statState.grade) return;
+    statState.grade = el.value;
+    Object.values(statState.sections).forEach((s) => { s.selected = null; });
+    return loadStats();
 }
 
-// 轉向或拉寬視窗：照新的寬度重畫（字維持 1:1，不跟著縮放）
-let cleanResizeTimer = null;
+// 轉向或拉寬視窗：折線照新的寬度重畫（字維持 1:1，不跟著縮放）
+let statResizeTimer = null;
 window.addEventListener('resize', () => {
-    clearTimeout(cleanResizeTimer);
-    cleanResizeTimer = setTimeout(() => { if (lastCleanData) renderCleanChart(lastCleanData); }, 200);
+    clearTimeout(statResizeTimer);
+    statResizeTimer = setTimeout(() => {
+        Object.keys(STAT_SECTIONS).forEach((s) => { if (statState.sections[s].data) renderStatLine(s); });
+    }, 200);
 });
 
 
@@ -3242,8 +3403,10 @@ const ACTION_HANDLERS = {
     setTareManual: (el) => setTareManual(el),
     setTareLatest: (el) => setTareLatest(el),
     showReadings: (el) => showReadings(el),
-    loadTrend: (el) => loadTrend(el),
-    loadCleanRate: (el) => loadCleanRate(el),
+    // 剩餘量、減碳量、光盤率的長條圖
+    setStatRange: (el) => setStatRange(el),
+    selectStatClass: (el) => selectStatClass(el),
+    setStatGrade: (el) => setStatGrade(el),
     dismissAnnouncement: () => dismissAnnouncement(),
     // 個人英雄榜、班際排行
     loadHeroBoard: () => loadHeroBoard(),

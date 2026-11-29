@@ -264,8 +264,18 @@ const ids = {
   deviceReading: (deviceId, readingId) => `${deviceId}_${readingId}`,
 };
 
+// ── 統計 ────────────────────────────────────────────────────────────
+const STATS = {
+  /**
+   * 減碳量的換算（使用者指定）：人均剩食克數 × 1.25 ＝ 二氧化碳當量（g CO₂e）。
+   * 這是全校統一的簡化係數，跟菜色資料庫裡每道菜各自的碳排係數無關。
+   */
+  co2ePerGram: 1.25,
+};
+
 module.exports = {
   ESG,
+  STATS,
   COIN_SOURCES,
   TUNABLE_DEFAULTS,
   TUNABLE_DOC_ID,

@@ -206,6 +206,8 @@
 
         <div class="card-actions">
             <button data-action="capturePlate" id="plateBtn" disabled>📷 拍餐盤</button>
+            <!-- 上一個有人拍餐盤的日子（通常是昨天），全校各班的光盤率與全校平均，靠右 -->
+            <div id="plateCleanYday" class="plate-clean-yday"></div>
         </div>
 
         <p id="plateRecent" class="field-hint"></p>
@@ -313,24 +315,47 @@
 
 </section>
 
+<!-- 剩餘量變化、減碳量、光盤率：同年級各班的長條圖（最後一根是年級平均），點一根看每天的折線。
+     資料都來自 /api/stats/grade（見 app.js 的 STAT_SECTIONS）。 -->
 <section id="trend" class="page food-chart hidden">
 
     <h2>📊 剩餘量變化</h2>
 
-    <p class="field-hint">每天全班剩下多少（沒有量測的日子不會畫成 0）。</p>
+    <p class="field-hint">同年級各班的人均剩食克數（期間內每天的平均，只算按了「完成紀錄」的日子），
+        最後一根是年級平均。點一根長條看那一班每天的變化。</p>
 
     <div class="trend-tabs">
-        <button data-action="loadTrend" data-scope="class" data-range="week" class="secondary-btn">本班·近7天</button>
-        <button data-action="loadTrend" data-scope="class" data-range="month" class="secondary-btn">本班·近30天</button>
-        <button data-action="loadTrend" data-scope="school" data-range="week" class="secondary-btn">全校·近7天</button>
+        <button data-action="setStatRange" data-section="leftover" data-range="week" class="secondary-btn">近7天</button>
+        <button data-action="setStatRange" data-section="leftover" data-range="month" class="secondary-btn">近30天</button>
+        <label id="statGradeWrap" class="stat-grade hidden">年級
+            <select id="statGrade" data-action="setStatGrade"></select>
+        </label>
     </div>
 
-    <!-- 今日剩餘量：人均比上一次少就綠、多就紅（只算已完成紀錄的班） -->
+    <!-- 今日剩餘量：跟著選到的班。人均比上一次少就綠、多就紅（只算已完成紀錄的班） -->
     <div id="trendToday" class="trend-today"></div>
 
-    <div id="trendChart">載入中...</div>
+    <div id="leftoverBars" class="sbar-chart">載入中...</div>
 
-    <div id="trendStats" class="field-hint"></div>
+    <div id="leftoverLine" class="stat-line"></div>
+
+</section>
+
+<section id="carbon" class="page food-chart hidden">
+
+    <h2>🌱 減碳量</h2>
+
+    <p class="field-hint">人均剩食克數 × 1.25 ＝ 二氧化碳當量（g CO₂e）。這是剩下的食物換算的碳排，數字越小越好。
+        最後一根是年級平均，點一根長條看那一班每天的變化。</p>
+
+    <div class="trend-tabs">
+        <button data-action="setStatRange" data-section="carbon" data-range="week" class="secondary-btn">近7天</button>
+        <button data-action="setStatRange" data-section="carbon" data-range="month" class="secondary-btn">近30天</button>
+    </div>
+
+    <div id="carbonBars" class="sbar-chart">載入中...</div>
+
+    <div id="carbonLine" class="stat-line"></div>
 
 </section>
 
@@ -338,17 +363,17 @@
 
     <h2>🍽 光盤率變化</h2>
 
-    <p class="field-hint">光盤率＝餐盤剩 0–3% 的人數 ÷ 全班人數。全校平均是各班光盤率的平均；
-        沒有人拍餐盤的日子不畫點。</p>
+    <p class="field-hint">光盤率＝餐盤剩 0–3% 的人數 ÷ 全班人數，長條是期間內每天的平均；
+        最後一根是年級平均（各班平均再平均）。點一根長條看那一班每天的變化，沒有人拍餐盤的日子不畫點。</p>
 
     <div class="trend-tabs">
-        <button data-action="loadCleanRate" data-range="week" class="secondary-btn">近7天</button>
-        <button data-action="loadCleanRate" data-range="month" class="secondary-btn">近30天</button>
+        <button data-action="setStatRange" data-section="clean" data-range="week" class="secondary-btn">近7天</button>
+        <button data-action="setStatRange" data-section="clean" data-range="month" class="secondary-btn">近30天</button>
     </div>
 
-    <div id="cleanChart">載入中...</div>
+    <div id="cleanBars" class="sbar-chart">載入中...</div>
 
-    <div id="cleanStats" class="field-hint"></div>
+    <div id="cleanLine" class="stat-line"></div>
 
 </section>
 

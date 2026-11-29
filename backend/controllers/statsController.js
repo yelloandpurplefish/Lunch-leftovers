@@ -16,16 +16,24 @@
  *  另外提供 GET /api/stats/dish-ranking：週期內最常被剩下的菜色，
  *  供排菜參考（資料來自 dish_leftovers，細到每班每菜品）。
  *
+ *  GET /api/stats/grade?range=week|month&grade=   同年級各班比較（首頁的三張長條圖都用這支）
+ *  · 每班一根：人均剩食克數、減碳量（人均剩食 × 1.25）、光盤率，都是期間內每天的值取平均；
+ *    最後一根是年級平均（各班平均再平均，每班一票）。另附每班每天的值，點一班看折線。
+ *  · 學生、老師只能看自己的年級；管理員可以指定年級。
+ *  · 各班的數字只是班級彙總，沒有任何個人資料。
+ *
+ *  GET /api/stats/clean-yesterday   上一個有人拍餐盤的日子（通常是昨天），全校各班的光盤率與全校平均
+ *
  *  GET /api/stats/clean-rate?range=week|month&classId=   光盤率變化
  *  · 本班每天的光盤率＝餐盤剩 0–3%（光盤）的人數 ÷ 全班在籍學生數。
  *  · 全校平均＝當天有人拍餐盤的各班光盤率取平均（每班一票，不因人多而權重大）。
  *  · 那天沒有人拍就是 null（沒資料），不畫成 0。
  */
 const { db } = require('../config/firebase');
-const { COL, ids, COIN_HOLDER_ROLES } = require('../config/schema');
+const { COL, ids, COIN_HOLDER_ROLES, ROLES, STATS } = require('../config/schema');
 const { daysAgo, rangeYmd, isYmd, today } = require('../lib/dates');
 const { targetClassId } = require('../middleware/auth');
-const { classLabel } = require('../lib/roster');
+const { classLabel, canonicalClassName } = require('../lib/roster');
 
 const bad = (res, status, message) => res.status(status).json({ success: false, message });
 const round = (v, d = 1) => Math.round(Number(v) * Math.pow(10, d)) / Math.pow(10, d);
@@ -44,17 +52,28 @@ async function loadSessions({ scope, classId, since, days, schoolId }) {
   return snap.docs.map((d) => d.data()).filter((x) => (x.schoolId || null) === schoolId);
 }
 
-/** 今日人均跟上一次有完成紀錄的那天比。前一天是 0 而今天不是 0 時沒有百分比可說。 */
+/**
+ * 每天一個值的序列裡，今天跟前一個有值的日子比（通常是昨天；週一跟上週五比）。
+ * 前一天是 0 而今天不是 0 時沒有百分比可說（changePct 為 null）。
+ */
+function compareLast(dates, daily) {
+  const i = dates.indexOf(today());
+  if (i < 0 || daily[i] === null) return null;
+  for (let j = i - 1; j >= 0; j--) {
+    if (daily[j] === null) continue;
+    const prev = daily[j];
+    const cur = daily[i];
+    let changePct = null;
+    if (prev > 0) changePct = Math.round(((cur - prev) / prev) * 100);
+    else if (cur === 0) changePct = 0;
+    return { date: dates[j], perCapitaG: prev, changePct, isYesterday: dates[j] === daysAgo(1) };
+  }
+  return null;
+}
+
+/** 今日人均跟上一次有完成紀錄的那天比。 */
 function compareToday(points) {
-  const date = today();
-  const cur = points.find((p) => p.date === date);
-  if (!cur || cur.perCapitaG === null) return null;
-  const prev = points.filter((p) => p.date < date && p.perCapitaG !== null).pop();
-  if (!prev) return null;
-  let changePct = null;
-  if (prev.perCapitaG > 0) changePct = Math.round(((cur.perCapitaG - prev.perCapitaG) / prev.perCapitaG) * 100);
-  else if (cur.perCapitaG === 0) changePct = 0;
-  return { date: prev.date, perCapitaG: prev.perCapitaG, changePct, isYesterday: prev.date === daysAgo(1) };
+  return compareLast(points.map((p) => p.date), points.map((p) => p.perCapitaG));
 }
 
 const getLeftoverTrend = async (req, res) => {
@@ -232,14 +251,15 @@ function cleanCounts(since, schoolId) {
   if (!cleanInflight.has(key)) {
     const job = (async () => {
       const [classSnap, students, scans] = await Promise.all([
-        db.collection(COL.classes).select('schoolId').get(),
+        db.collection(COL.classes).select('schoolId', 'grade', 'name').get(),
         db.collection(COL.users).where('role', 'in', COIN_HOLDER_ROLES).select('classId', 'isActive').get(),
         db.collection(COL.plateScans).where('date', '>=', since).select('classId', 'date', 'level').get(),
       ]);
       // 哪些班屬於這所學校，以班級本身為準（帳號與餐盤上的 schoolId 只是副本）
-      const inSchool = new Set(classSnap.docs
+      const classes = new Map(classSnap.docs
         .filter((d) => !schoolId || (d.data().schoolId || null) === schoolId)
-        .map((d) => d.id));
+        .map((d) => [d.id, d.data()]));
+      const inSchool = new Set(classes.keys());
       const size = new Map();
       students.docs.forEach((d) => {
         const u = d.data();
@@ -256,7 +276,7 @@ function cleanCounts(since, schoolId) {
         if (x.level === 'clean') cur.clean += 1;
         byClassDay.set(k, cur);
       });
-      return { size, byClassDay };
+      return { size, byClassDay, classes };
     })().finally(() => cleanInflight.delete(key));
     cleanInflight.set(key, job);
   }
@@ -321,4 +341,189 @@ const getCleanRate = async (req, res) => {
   }
 };
 
-module.exports = { getLeftoverTrend, getDishRanking, getCleanRate };
+// ── 同年級各班比較 ───────────────────────────────────────────────────
+
+const present = (xs) => xs.filter((v) => v !== null);
+const mean1 = (xs) => (xs.length ? round(xs.reduce((a, b) => a + b, 0) / xs.length, 1) : null);
+const co2 = (g) => (g === null ? null : round(g * STATS.co2ePerGram, 1));
+const byLabel = (a, b) => a.classLabel.localeCompare(b.classLabel, 'zh-Hant', { numeric: true });
+
+/** 這幾班在這幾天的稱重場次（用 doc id 直接取，只讀算人均要的欄位）。 */
+async function loadGradeSessions(classIds, dates) {
+  const refs = [];
+  classIds.forEach((cid) => dates.forEach((date) => refs.push(db.collection(COL.mealSessions).doc(ids.mealSession(cid, date)))));
+  const out = new Map();
+  for (let i = 0; i < refs.length; i += 100) {
+    const snaps = await db.getAll(...refs.slice(i, i + 100), { fieldMask: SESSION_FIELDS });
+    snaps.filter((x) => x.exists).forEach((x) => { const s = x.data(); out.set(`${s.classId}|${s.date}`, s); });
+  }
+  return out;
+}
+
+/** 這幾班每天的剩食克數（dish_leftovers 加總；索引 classId + date，一次最多 30 班）。 */
+async function loadGradeLeftovers(classIds, since) {
+  const out = new Map();
+  for (let i = 0; i < classIds.length; i += 30) {
+    const snap = await db.collection(COL.dishLeftovers)
+      .where('classId', 'in', classIds.slice(i, i + 30))
+      .where('date', '>=', since)
+      .select('classId', 'date', 'leftoverG')
+      .get();
+    snap.docs.forEach((d) => {
+      const x = d.data();
+      const k = `${x.classId}|${x.date}`;
+      out.set(k, (out.get(k) || 0) + Number(x.leftoverG || 0));
+    });
+  }
+  return out;
+}
+
+/** GET /api/stats/grade?range=week|month&grade= */
+const getGradeStats = async (req, res) => {
+  try {
+    const days = String(req.query.range || 'week').includes('month') ? 30 : 7;
+    const since = daysAgo(days - 1);
+    const dates = rangeYmd(since, days);           // 最後一天就是今天
+    const last = dates.length - 1;
+    const schoolId = req.user.schoolId || null;
+    const isAdmin = req.user.role === ROLES.ADMIN;
+
+    const all = (await db.collection(COL.classes).get()).docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((c) => !schoolId || (c.schoolId || null) === schoolId);
+    const mine = req.user.classId ? all.find((c) => c.id === req.user.classId) : null;
+    const grades = [...new Set(all.map((c) => String(c.grade || '')).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true }));
+    const asked = String(req.query.grade || '').trim();
+
+    let grade;
+    if (isAdmin) {
+      grade = asked || (mine ? String(mine.grade) : '') || grades[0] || null;
+    } else {
+      if (!mine) return bad(res, 400, '此帳號尚未編入班級');
+      grade = String(mine.grade);
+      if (asked && asked !== grade) return bad(res, 403, '只能看自己的年級');
+    }
+
+    const classes = all.filter((c) => grade && String(c.grade) === grade);
+    const classIds = classes.map((c) => c.id);
+    const [sessions, leftovers, clean] = await Promise.all([
+      loadGradeSessions(classIds, dates),
+      loadGradeLeftovers(classIds, since),
+      cleanCounts(since, schoolId),
+    ]);
+
+    const rows = classes.map((c) => {
+      // 人均只算按下「完成紀錄」的那天：量到一半的數字會一路往上加
+      const lo = dates.map((date) => {
+        const s = sessions.get(`${c.id}|${date}`);
+        if (!s || s.status !== 'done' || !(Number(s.servings) > 0)) return null;
+        return round((leftovers.get(`${c.id}|${date}`) || 0) / Number(s.servings), 1);
+      });
+      const n = clean.size.get(c.id) || 0;
+      const detail = dates.map((date) => clean.byClassDay.get(`${c.id}|${date}`) || null);
+      const rate = detail.map((x) => cleanPct(x, n));
+      const loAvg = mean1(present(lo));
+      const ts = sessions.get(`${c.id}|${dates[last]}`);
+      return {
+        classId: c.id,
+        classLabel: classLabel(c.grade, c.name) || c.id,
+        shortLabel: canonicalClassName(c.grade, c.name) || c.id,
+        mine: Boolean(mine) && c.id === mine.id,
+        size: n,
+        leftover: { daily: lo, avg: loAvg, days: present(lo).length },
+        carbon: { daily: lo.map(co2), avg: co2(loAvg) },
+        clean: { daily: rate, avg: mean(present(rate)), days: present(rate).length, detail },
+        today: {
+          status: !ts ? 'none' : ts.status === 'done' ? 'done' : 'measuring',
+          perCapitaG: lo[last],
+          leftoverG: ts && ts.status === 'done' ? round(leftovers.get(`${c.id}|${dates[last]}`) || 0, 1) : null,
+          servings: ts ? Number(ts.servings) || 0 : 0,
+          compare: compareLast(dates, lo),
+        },
+      };
+    }).sort(byLabel);
+
+    // 年級平均：每天是當天有資料的班取平均；長條那一根是各班的期間平均再平均（每班一票）
+    const daily = (key, avg) => dates.map((_, i) => {
+      const vs = present(rows.map((r) => r[key].daily[i]));
+      return vs.length ? avg(vs) : null;
+    });
+    const loDaily = daily('leftover', mean1);
+    const loAvg = mean1(present(rows.map((r) => r.leftover.avg)));
+    const average = {
+      label: grade ? `${grade} 年級平均` : '平均',
+      leftover: { daily: loDaily, avg: loAvg },
+      carbon: { daily: loDaily.map(co2), avg: co2(loAvg) },
+      clean: {
+        daily: daily('clean', mean),
+        avg: mean(present(rows.map((r) => r.clean.avg))),
+        classes: dates.map((_, i) => present(rows.map((r) => r.clean.daily[i])).length),
+      },
+      today: {
+        status: rows.some((r) => r.today.status === 'done') ? 'done'
+          : rows.some((r) => r.today.status === 'measuring') ? 'measuring' : 'none',
+        perCapitaG: loDaily[last],
+        classesDone: rows.filter((r) => r.today.status === 'done').length,
+        classesMeasuring: rows.filter((r) => r.today.status === 'measuring').length,
+        compare: compareLast(dates, loDaily),
+      },
+    };
+
+    return res.status(200).json({
+      success: true,
+      range: `${days}d`,
+      since,
+      dates,
+      grade,
+      gradeLabel: grade ? `${grade} 年級` : null,
+      grades: isAdmin ? grades : undefined,
+      co2ePerGram: STATS.co2ePerGram,
+      myClassId: rows.some((r) => r.mine) ? mine.id : null,
+      classes: rows,
+      average,
+    });
+  } catch (error) {
+    console.error('取得年級統計失敗:', error);
+    return bad(res, 500, error.message || '取得年級統計失敗');
+  }
+};
+
+/**
+ * GET /api/stats/clean-yesterday — 學生首頁「今日午餐」拍照鍵旁邊的數字。
+ * 上一個有人拍餐盤的日子（通常是昨天；週一是上週五，往回最多找 6 天），全校各班的光盤率與全校平均。
+ * 跟光盤率長條圖用同一套算法，近 7 天的查詢也跟它共用。
+ */
+const getCleanYesterday = async (req, res) => {
+  try {
+    const schoolId = req.user.schoolId || null;
+    const since = daysAgo(6);
+    const { size, byClassDay, classes } = await cleanCounts(since, schoolId);
+    const classIds = [...size.keys()];               // 有在籍學生的班
+    const date = rangeYmd(since, 7).filter((d) => d < today()).reverse()
+      .find((d) => classIds.some((cid) => byClassDay.has(`${cid}|${d}`))) || null;
+    if (!date) return res.status(200).json({ success: true, date: null, classes: [], schoolAvg: null });
+
+    const rows = classIds.map((cid) => {
+      const c = classes.get(cid) || {};
+      return {
+        classId: cid,
+        classLabel: classLabel(c.grade, c.name) || cid,
+        rate: cleanPct(byClassDay.get(`${cid}|${date}`), size.get(cid)),
+        mine: cid === req.user.classId,
+      };
+    }).sort(byLabel);
+    return res.status(200).json({
+      success: true,
+      date,
+      isYesterday: date === daysAgo(1),
+      classes: rows,
+      schoolAvg: mean(present(rows.map((r) => r.rate))),
+    });
+  } catch (error) {
+    console.error('取得昨日光盤率失敗:', error);
+    return bad(res, 500, error.message || '取得昨日光盤率失敗');
+  }
+};
+
+module.exports = { getLeftoverTrend, getDishRanking, getCleanRate, getGradeStats, getCleanYesterday };

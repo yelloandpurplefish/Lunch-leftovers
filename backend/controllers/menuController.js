@@ -12,7 +12,7 @@ const { db } = require('../config/firebase');
 const { COL, MENU_SLOTS, SLOT_LABEL, ROLES } = require('../config/schema');
 const { today, isYmd } = require('../lib/dates');
 const { getSettings } = require('../lib/settings');
-const { intakeAdvice } = require('../lib/bmi');
+const { intakeAdvice, servingAdvice } = require('../lib/bmi');
 const { getDayMenu } = require('../lib/dailyMenu');
 
 const bad = (res, status, message, extra = {}) =>
@@ -38,7 +38,8 @@ const getTodayMenu = async (req, res) => {
       date,
       served: menu.served,
       note: menu.note,
-      dishes: menu.dishes,
+      // 依體位建議打菜量：只有查得到過輕或過重才有（正常、沒有體位資料都是 null）
+      dishes: (menu.dishes || []).map((d) => ({ ...d, serving: servingAdvice(intake.category, d.slot) })),
       intake,
     });
   } catch (error) {
