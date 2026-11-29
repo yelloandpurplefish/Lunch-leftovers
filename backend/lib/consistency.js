@@ -132,6 +132,9 @@ const CHECKS = [
           out.push({ text: `家長 ${who(p)}：綁定的學生已不存在或不是學生，解除綁定`, fix: { ref: p.ref, data: { boundStudentId: null, studentBinding: del() } } });
         } else if (!s.parentUserId) {
           out.push({ text: `學生 ${who(s)}：家長 ${who(p)} 綁了他，但學生身上沒有記，補上`, fix: { ref: s.ref, data: { parentUserId: p.id } } });
+        } else if (s.parentUserId !== p.id) {
+          // 一位學生只能有一位家長：學生記的是別人，這一邊是失效的綁定（不能看資料、不能簽到領幣）
+          out.push({ text: `家長 ${who(p)}：綁的學生 ${who(s)} 記的家長是別人，解除這邊的綁定`, fix: { ref: p.ref, data: { boundStudentId: null, studentBinding: del() } } });
         }
       }
       for (const s of users.values()) {

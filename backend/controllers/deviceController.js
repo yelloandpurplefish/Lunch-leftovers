@@ -58,6 +58,13 @@ function toNetGrams(device, { raw, grossG }) {
   };
 }
 
+/** 裝置回報的文字欄位：只收短字串、拿掉控制字元（會顯示在技術員與管理員的畫面上）。 */
+const deviceText = (v, max = 64) => (typeof v === 'string'
+  ? v.replace(/[\u0000-\u001f\u007f<>"'`]/g, '').trim().slice(0, max) || null
+  : null);
+/** 裝置回報的數字欄位：不是有限數字就當作沒有。 */
+const deviceNum = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
 /**
  * POST /api/device/hello
  * body: { firmware?, mac?, bootCount?, resetReason? }
@@ -69,9 +76,9 @@ const hello = async (req, res) => {
       lastSeenAt: serverTime(),
       lastBootAt: serverTime(),
       bootCount: admin.firestore.FieldValue.increment(1),
-      firmware: req.body.firmware || device.firmware || null,
-      mac: req.body.mac || device.mac || null,
-      lastResetReason: req.body.resetReason || null,
+      firmware: deviceText(req.body.firmware, 40) || device.firmware || null,
+      mac: deviceText(req.body.mac, 32) || device.mac || null,
+      lastResetReason: deviceText(req.body.resetReason, 64),
       online: true,
     }, { merge: true });
 
@@ -102,11 +109,11 @@ const heartbeat = async (req, res) => {
     await req.deviceRef.set({
       lastSeenAt: serverTime(),
       online: true,
-      batteryPct: req.body.batteryPct != null ? Number(req.body.batteryPct) : (device.batteryPct ?? null),
-      rssi: req.body.rssi != null ? Number(req.body.rssi) : (device.rssi ?? null),
-      uptimeSec: req.body.uptimeSec != null ? Number(req.body.uptimeSec) : null,
-      freeHeap: req.body.freeHeap != null ? Number(req.body.freeHeap) : null,
-      queuedReadings: req.body.queued != null ? Number(req.body.queued) : 0,
+      batteryPct: deviceNum(req.body.batteryPct) ?? (device.batteryPct ?? null),
+      rssi: deviceNum(req.body.rssi) ?? (device.rssi ?? null),
+      uptimeSec: deviceNum(req.body.uptimeSec),
+      freeHeap: deviceNum(req.body.freeHeap),
+      queuedReadings: deviceNum(req.body.queued) ?? 0,
     }, { merge: true });
 
     return res.status(200).json({

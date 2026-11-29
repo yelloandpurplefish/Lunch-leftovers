@@ -24,10 +24,10 @@ function debugRoutesEnabled(env = process.env) {
  * 預設只在連模擬器時開；連正式庫做展示時可以明講 PLATE_MODEL_STUB=true。
  */
 function plateStubEnabled(env = process.env) {
+  // 假結果會發真的 ESG 幣：只要連的不是模擬器就一律不給，不論 NODE_ENV 或 PLATE_MODEL_STUB 怎麼設
+  if (!env.FIRESTORE_EMULATOR_HOST) return false;
   if (env.NODE_ENV === 'production') return false;
-  if (env.PLATE_MODEL_STUB === 'true') return true;
-  if (env.PLATE_MODEL_STUB === 'false') return false;
-  return Boolean(env.FIRESTORE_EMULATOR_HOST);
+  return env.PLATE_MODEL_STUB !== 'false';
 }
 
 /**

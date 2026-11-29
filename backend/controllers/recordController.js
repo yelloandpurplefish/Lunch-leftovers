@@ -29,6 +29,19 @@ const bad = (res, status, message, extra = {}) => res.status(status).json({ succ
 
 const sessionRef = (classId, date) => db.collection(COL.mealSessions).doc(ids.mealSession(classId, date));
 
+/**
+ * 寫入紀錄的日期。午餐長、導師只能記今天；補登過去的日期只限管理員；誰都不能記未來。
+ * 以前任何人都能在 body 帶 date，等於能拿今天的秤讀數改寫任何一天的歷史剩食。
+ * 回傳 { date } 或 { error }。
+ */
+function writeDate(req) {
+  const asked = req.body && req.body.date;
+  const date = isYmd(asked) ? asked : today();
+  if (date > today()) return { error: '不能紀錄未來的日期' };
+  if (date !== today() && req.user.role !== ROLES.ADMIN) return { error: '只能紀錄今天；補登過去的日期請找管理員' };
+  return { date };
+}
+
 /** 「今日」或「11-27」——補登過去的日期時，錯誤訊息要講對是哪一天。 */
 const dayWord = (date) => (date === today() ? '今日' : `${date} `);
 
@@ -138,7 +151,8 @@ const getTodaySession = async (req, res) => {
 const startSession = async (req, res) => {
   try {
     const { classId } = req;
-    const date = isYmd(req.body.date) ? req.body.date : today();
+    const { date, error: dateError } = writeDate(req);
+    if (dateError) return bad(res, 403, dateError);
 
     const existing = await loadSession(classId, date);
     if (existing) {
@@ -265,7 +279,8 @@ const getWeighQueue = async (req, res) => {
 const weighDish = async (req, res) => {
   try {
     const { classId } = req;
-    const date = isYmd(req.body.date) ? req.body.date : today();
+    const { date, error: dateError } = writeDate(req);
+    if (dateError) return bad(res, 403, dateError);
     const slot = String(req.body.slot || '').trim();
     const emptied = Boolean(req.body.emptied);
 
@@ -387,7 +402,8 @@ const weighDish = async (req, res) => {
 const finalizeSession = async (req, res) => {
   try {
     const { classId } = req;
-    const date = isYmd(req.body.date) ? req.body.date : today();
+    const { date, error: dateError } = writeDate(req);
+    if (dateError) return bad(res, 403, dateError);
 
     const session = await loadSession(classId, date);
     if (!session) return bad(res, 404, `${dayWord(date)}尚未開始紀錄`);

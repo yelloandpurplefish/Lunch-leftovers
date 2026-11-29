@@ -1,6 +1,12 @@
+const crypto = require('crypto');
 const { db, admin } = require('../config/firebase');
-const { spendUser } = require('../lib/coins');
+const { COIN_HOLDER_ROLES } = require('../config/schema');
+const { applyInTx } = require('../lib/coins');
 const { maskName } = require('../lib/roster');
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+/** 前端每按一次產生的請求編號（冪等鍵）。 */
+const REQUEST_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 /** 每抽一次的 ESG 幣。前端的「需要 40 ESG 幣」說明與這裡一致。 */
 const LOTTERY_COST = 40;
@@ -36,72 +42,101 @@ const PRIZES = {
   ],
 };
 
-/** 抽獎邏輯：大獎 2%、稀有 18%、小獎 80% */
+/**
+ * 抽獎邏輯：大獎 2%、稀有 18%、小獎 80%。
+ * 用密碼學等級的亂數（crypto.randomInt）：Math.random 的狀態可以從輸出推回去，
+ * 牽涉到真的價值時不該用它決定誰中大獎。
+ */
 function drawPrize() {
-  const rand = Math.random() * 100;
-  const type = rand < 2 ? 'grand' : rand < 20 ? 'rare' : 'small';
+  const roll = crypto.randomInt(0, 10000);          // 0–9999，萬分之一的精度
+  const type = roll < 200 ? 'grand' : roll < 2000 ? 'rare' : 'small';
   const pool = PRIZES[type];
-  return { type, ...pool[Math.floor(Math.random() * pool.length)] };
+  return { type, ...pool[crypto.randomInt(0, pool.length)] };
 }
 
-// 進行抽獎
+// 進行抽獎（當成真的金流處理）
+//  · 扣幣、抽獎紀錄、大獎公告在同一個 transaction：不會扣了幣卻沒有紀錄
+//  · 帶 requestId 時，同一個編號只會抽一次（網路重送、連點不會重複扣幣，回傳第一次的結果）
 const spinLottery = async (req, res) => {
   try {
     const userId = req.user.uid;
+    const requestId = req.body && req.body.requestId != null ? String(req.body.requestId) : null;
+    if (requestId !== null && !REQUEST_RE.test(requestId)) {
+      return res.status(400).json({ success: false, message: '請求編號格式不正確' });
+    }
     const prize = drawPrize();
     const now = admin.firestore.FieldValue.serverTimestamp();
+    const userRef = db.collection('users').doc(userId);
+    const recordRef = requestId
+      ? db.collection('lottery_records').doc(`${userId}_${requestId}`)
+      : db.collection('lottery_records').doc();
 
-    // 扣幣、抽獎紀錄、大獎公告在同一個 transaction：不會扣了幣卻沒有紀錄
-    let spent;
+    let result;
     try {
-      spent = await spendUser({
-        userId,
-        amount: LOTTERY_COST,
-        reason: '幸運抽獎',
-        refType: 'lottery',
-        extra: (tx) => {
-          tx.set(db.collection('lottery_records').doc(), {
+      result = await db.runTransaction(async (tx) => {
+        const [userSnap, prevSnap] = await Promise.all([
+          tx.get(userRef),
+          requestId ? tx.get(recordRef) : Promise.resolve(null),
+        ]);
+        if (!userSnap.exists) throw fail(404, '使用者不存在');
+        const user = userSnap.data();
+        if (prevSnap && prevSnap.exists) {
+          const p = prevSnap.data();
+          return {
+            replay: true,
+            prize: { type: p.prizeType, name: p.prizeName, value: p.prizeValue },
+            balanceAfter: Number(user.esgCoin || 0),
+          };
+        }
+        if (!COIN_HOLDER_ROLES.includes(user.role)) throw fail(403, '此身份沒有抽獎功能');
+        const spent = applyInTx(tx, {
+          userRef, user, delta: -LOTTERY_COST, reason: '幸運抽獎', refType: 'lottery', refId: recordRef.id,
+        });
+        tx.set(recordRef, {
+          userId,
+          cost: LOTTERY_COST,
+          prizeType: prize.type,
+          prizeName: prize.name,
+          prizeValue: prize.value,
+          requestId: requestId || null,
+          drawnAt: now,
+          isGrandPrize: prize.type === 'grand',
+        });
+        if (prize.type === 'grand') {
+          tx.set(db.collection('lottery_announcements').doc('latest'), {
             userId,
-            cost: LOTTERY_COST,
-            prizeType: prize.type,
+            displayName: req.user.displayName || '匿名使用者',
             prizeName: prize.name,
-            prizeValue: prize.value,
-            drawnAt: now,
-            isGrandPrize: prize.type === 'grand',
+            createdAt: now,
           });
-          if (prize.type === 'grand') {
-            tx.set(db.collection('lottery_announcements').doc('latest'), {
-              userId,
-              displayName: req.user.displayName || '匿名使用者',
-              prizeName: prize.name,
-              createdAt: now,
-            });
-          }
-        },
+        }
+        return { replay: false, prize, balanceAfter: Number(user.esgCoin || 0) + spent };
       });
     } catch (err) {
-      return res.status(err.status || 400).json({
-        success: false,
-        message: err.message || '扣款失敗',
-        required: LOTTERY_COST,
-      });
+      if (err.status && err.status < 500) {
+        return res.status(err.status).json({ success: false, message: err.message, required: LOTTERY_COST });
+      }
+      // 交易衝突重試到上限等內部狀況：整筆交易沒有成立，不會扣幣
+      console.error('抽獎交易失敗:', err.message);
+      return res.status(503).json({ success: false, message: '系統忙碌，這次沒有扣幣，請再試一次' });
     }
 
     res.status(200).json({
       success: true,
+      replay: result.replay,
       prize: {
-        type: prize.type,
-        name: prize.name,
-        value: prize.value,
-        isGrandPrize: prize.type === 'grand',
+        type: result.prize.type,
+        name: result.prize.name,
+        value: result.prize.value,
+        isGrandPrize: result.prize.type === 'grand',
       },
-      remainingCoin: spent.balanceAfter,
+      remainingCoin: result.balanceAfter,
     });
   } catch (error) {
     console.error('抽獎失敗:', error);
     res.status(500).json({
       success: false,
-      message: error.message || '抽獎失敗'
+      message: '抽獎失敗'
     });
   }
 };
@@ -110,7 +145,7 @@ const spinLottery = async (req, res) => {
 const getLotteryHistory = async (req, res) => {
   try {
     const userId = req.user.uid;
-    const limit = parseInt(req.query.limit) || 10;
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 50);
 
     const historyQuery = await db.collection('lottery_records')
       .where('userId', '==', userId)
@@ -175,4 +210,4 @@ const getLatestGrandPrize = async (req, res) => {
   }
 };
 
-module.exports = { spinLottery, getLotteryHistory, getLatestGrandPrize };
+module.exports = { spinLottery, getLotteryHistory, getLatestGrandPrize, drawPrize, LOTTERY_COST };

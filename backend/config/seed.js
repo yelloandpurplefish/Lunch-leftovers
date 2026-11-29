@@ -8,7 +8,7 @@ const {
   seedDemoRoster,
 } = require('./seedRoster');
 // 測試帳號密碼的來源（開發環境可自動產生並存檔）
-const { resolveTestPassword, shouldSeedTestAccounts, PASSWORD_FILE, isProduction } = require('./devCredentials');
+const { resolveTestPassword, shouldSeedTestAccounts, PASSWORD_FILE, isProduction, shownPassword } = require('./devCredentials');
 const { COL } = require('./schema');
 const { ledgerEntry } = require('../lib/coins');
 
@@ -193,7 +193,7 @@ async function seedTestAccounts(password) {
     console.log(`  ${role.padEnd(8)} | ${displayName.padEnd(8)} | ${email}`);
   });
   console.log('  ' + '='.repeat(60));
-  console.log(`  共用密碼：${password}`);
+  console.log(`  共用密碼：${shownPassword(password)}`);
   console.log('  ⚠️  這些帳號僅供開發測試，正式上線前請刪除');
 
   return results;
@@ -255,7 +255,7 @@ async function seedExtraTestAccounts(count, password) {
     console.log('  ' + '='.repeat(40));
     console.log(`  帳號範例：test-student-001@lunch-leftovers.local`);
     console.log(`  數量：${count} 個`);
-    console.log(`  共用密碼：${password}`);
+    console.log(`  共用密碼：${shownPassword(password)}`);
     console.log('  ⚠️  這些帳號僅供開發測試，正式上線前請刪除');
     console.log('  ' + '='.repeat(40));
   }
@@ -366,7 +366,7 @@ function printCredentialTable(password) {
   ];
 
   console.log('\n  ' + '='.repeat(74));
-  console.log('  📋 可直接登入的測試帳號（共用密碼：' + password + '）');
+  console.log('  📋 可直接登入的測試帳號（共用密碼：' + shownPassword(password) + '）');
   console.log('  ' + '-'.repeat(74));
   console.log('  ' + '角色'.padEnd(14) + '帳號'.padEnd(30) + '用途');
   console.log('  ' + '-'.repeat(74));

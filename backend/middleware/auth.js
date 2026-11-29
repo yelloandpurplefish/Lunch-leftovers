@@ -12,6 +12,7 @@
 const { db } = require('../config/firebase');
 const { COL, ROLES } = require('../config/schema');
 const authToken = require('../lib/authToken');
+const { securityEvent } = require('../lib/securityLog');
 
 const fail = (res, status, message) => res.status(status).json({ success: false, message });
 
@@ -37,9 +38,10 @@ async function authenticate(req, res, next) {
     if (u.isActive === false) {
       return fail(res, 403, '此帳號已被停用');
     }
-    // 密碼被重設過：這張 token 是舊密碼時代簽的，不再有效
+    // 密碼被重設過或已登出：這張 token 已經被撤銷。還有人拿它來用就留紀錄（可能是被偷走的 token）
     if (decoded.ver !== Number(u.tokenVersion || 0)) {
-      return fail(res, 401, '密碼已變更，請重新登入');
+      securityEvent('revoked_token', req, { uid: decoded.uid });
+      return fail(res, 401, '登入已失效（密碼變更或已登出），請重新登入');
     }
 
     req.user = {

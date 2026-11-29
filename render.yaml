@@ -6,8 +6,9 @@ services:
     buildCommand: npm install
     startCommand: node backend/server.js
     envVars:
+      # Node 18、20 都已停止安全更新，改用 22 LTS
       - key: NODE_VERSION
-        value: 18
+        value: 22
       - key: PORT
         value: 3000
       - key: NODE_ENV
@@ -24,6 +25,9 @@ services:
         value: 1
       - key: HTTPS_UPGRADE
         value: true
+      # 每 10 分鐘請求自己一次，避免免費方案閒置休眠（網址自動用 RENDER_EXTERNAL_URL；要關掉設 SELF_PING=off）
+      - key: SELF_PING_INTERVAL_MIN
+        value: 10
       # 生產環境預設不建立測試帳號。
       # 若需臨時驗證，於 Dashboard 設定
       #   SEED_TEST_ACCOUNTS=true

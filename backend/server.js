@@ -31,6 +31,7 @@ const { initializeDatabase } = require('./config/seed');
 const { checkIndexesOnStartup } = require('./lib/indexCheck');
 const { createApiLimiter, createCredentialLimiters } = require('./lib/rateLimit');
 const { debugRoutesEnabled, parseTrustProxy } = require('./lib/runtimeFlags');
+const { startSelfPing } = require('./lib/selfPing');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -106,6 +107,18 @@ if (process.env.NODE_ENV !== 'production') {
 app.use('/api/plate/scan', express.json({ limit: process.env.JSON_BODY_LIMIT || '8mb' }));
 app.use(express.json({ limit: '100kb' }));
 
+// 500 的回應不帶內部錯誤訊息（OWASP A05）：不少 controller 會把 error.message 原樣回傳，
+// 那可能含有資料庫路徑、欄位名稱或程式細節。在這裡統一換成通用訊息、拿掉其他欄位，
+// 原始錯誤各 controller 都已經記在伺服器日誌。
+// 502／503 是刻意給使用者看的（辨識模型沒接上、商城關閉），不動。
+app.use((req, res, next) => {
+  const json = res.json.bind(res);
+  res.json = (body) => (res.statusCode === 500
+    ? json({ success: false, message: '伺服器內部錯誤，請稍後再試' })
+    : json(body));
+  next();
+});
+
 // API 速率限制：登入後以使用者計次，未登入以 IP 計次（細節見 lib/rateLimit.js）
 app.use('/api/', createApiLimiter());
 // 帳密錯誤另外依帳號計次。登入、家長註冊、驗證孩子帳密共用同一組計數器
@@ -180,7 +193,9 @@ app.use((err, req, res, next) => {
   if (status >= 500) console.error('伺服器錯誤:', err);
   res.status(status).json({
     success: false,
-    message: status >= 500 ? '伺服器內部錯誤' : (err.expose ? err.message : '請求格式錯誤')
+    // JSON 解析失敗的原始訊息（第幾個字元、期待什麼）對使用者沒用，只回通用說明
+    message: status >= 500 ? '伺服器內部錯誤'
+      : (err.type === 'entity.parse.failed' || !err.expose ? '請求格式錯誤' : err.message)
   });
 });
 
@@ -212,6 +227,8 @@ function checkFirestoreReachable() {
 // 啟動伺服器
 app.listen(PORT, async () => {
   console.log(`🚀 伺服器運行在 http://localhost:${PORT}`);
+  // 每 10 分鐘請求自己一次，避免免費主機閒置休眠（見 lib/selfPing.js；沒設對外網址就不啟動）
+  startSelfPing();
   console.log(`📊 健康檢查: http://localhost:${PORT}/health`);
   console.log(`🌐 前端頁面: http://localhost:${PORT}`);
 

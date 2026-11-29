@@ -189,6 +189,21 @@ async function setLunchLeader(classId, studentId, by) {
  *   · 家長原本綁的學生，那邊的 parentUserId 清掉
  *   · 新學生若已經有別的家長 → 拒絕（一位學生一位家長，與註冊的規則一致）
  */
+/**
+ * 家長綁定的孩子：家長記著孩子、孩子也記著這位家長，兩邊都對得上才算；停用的學生不算。
+ * 只剩一邊的舊資料（例如換過家長）不能再看孩子的資料、也不能替孩子簽到領幣。
+ * 簽到加幣、看孩子狀況、今日午餐、建議攝取都用這一支。
+ */
+async function boundStudentOf(user) {
+  if (!user || user.role !== ROLES.PARENT || !user.boundStudentId) return null;
+  const snap = await db.collection(COL.users).doc(String(user.boundStudentId)).get();
+  if (!snap.exists) return null;
+  const s = snap.data();
+  if (s.role !== ROLES.STUDENT || s.isActive === false) return null;
+  if (s.parentUserId !== (user.uid || user.id)) return null;
+  return { id: snap.id, ...s };
+}
+
 async function bindParent(parentId, studentId, by) {
   const parentRef = db.collection(COL.users).doc(parentId);
   return db.runTransaction(async (tx) => {
@@ -229,6 +244,7 @@ async function bindParent(parentId, studentId, by) {
 }
 
 module.exports = {
+  boundStudentOf,
   norm,
   classLabel,
   canonicalClassName,

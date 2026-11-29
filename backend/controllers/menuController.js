@@ -14,6 +14,7 @@ const { today, isYmd } = require('../lib/dates');
 const { getSettings } = require('../lib/settings');
 const { intakeAdvice, servingAdvice } = require('../lib/bmi');
 const { getDayMenu } = require('../lib/dailyMenu');
+const { boundStudentOf } = require('../lib/roster');
 
 const bad = (res, status, message, extra = {}) =>
   res.status(status).json({ success: false, message, ...extra });
@@ -71,10 +72,9 @@ async function adviceFor(req) {
   let forName = null;
 
   if (user.role === ROLES.PARENT) {
-    if (!user.boundStudentId) return none('no_binding');
-    const snap = await db.collection(COL.users).doc(String(user.boundStudentId)).get();
-    if (!snap.exists) return none('no_data');
-    target = snap.data();
+    // 兩邊都對得上的綁定才給（見 lib/roster.js 的 boundStudentOf）
+    target = await boundStudentOf(user);
+    if (!target) return none('no_binding');
     forName = target.displayName || null;
   }
 

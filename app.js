@@ -416,9 +416,13 @@ async function handleRegister() {
   }
 }
 
-// 處理登出
-function handleLogout() {
-  logout();
+// 處理登出：先請伺服器撤銷這個帳號已發出的登入（被複製走的 token 也一起失效），再清畫面。
+// 伺服器連不上也照樣登出本機，不能因為網路問題卡在登入狀態。
+async function handleLogout() {
+  if (idToken) {
+    try { await apiRequest('/auth/logout', 'POST'); } catch (error) { /* 連不上也照樣登出 */ }
+  }
+  if (currentUser) logout();
 }
 
 // 載入使用者資料
@@ -1754,7 +1758,7 @@ async function loadCoinRules() {
     try {
         const data = await apiRequest('/admin/coin-rules', 'GET');
         if (!data.success) {
-            box.innerHTML = `<p>${data.message || '載入失敗'}</p>`;
+            box.innerHTML = `<p>${escapeText(data.message || '載入失敗')}</p>`;
             return;
         }
         coinRulesState = { values: data.values, defaults: data.defaults };
@@ -1871,12 +1875,35 @@ async function loadShopItems() {
     }
 }
 
+/**
+ * 每一次「要花幣」的動作帶一個請求編號：伺服器用它保證同一個請求只扣一次。
+ * 沒拿到回應（網路斷、逾時）時保留同一個編號，使用者再按一次就是重試同一筆，不會變成兩筆。
+ * crypto.getRandomValues 在區網的 http 也能用（randomUUID 只有 https 才有）。
+ */
+function newRequestId() {
+    const b = new Uint8Array(16);
+    window.crypto.getRandomValues(b);
+    return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+const pendingSpend = { redeem: null, spin: null };
+function requestIdFor(kind, key) {
+    const p = pendingSpend[kind];
+    if (p && p.key === key) return p.id;
+    pendingSpend[kind] = { key, id: newRequestId() };
+    return pendingSpend[kind].id;
+}
+
 async function buyItem(el){
+    if (el.disabled) return;
+    el.disabled = true;
+    let answered = false;
     try {
         const itemId = el.dataset.itemId;
         const name = el.dataset.name;
 
-        const data = await apiRequest('/exchange/redeem', 'POST', { itemId });
+        const data = await apiRequest('/exchange/redeem', 'POST', { itemId, requestId: requestIdFor('redeem', itemId) });
+        answered = true;
+        pendingSpend.redeem = null;
 
         if (data.success) {
             if (data.remainingCoin !== undefined) {
@@ -1891,9 +1918,13 @@ async function buyItem(el){
             if (data.shopClosed) await loadShopItems();
         }
     } catch (error) {
+        if (answered) pendingSpend.redeem = null;
         console.error('兌換失敗:', error);
         toast('兌換失敗：' + (error.message || '請稍後再試'));
         await loadShopItems();
+    }
+    finally {
+        el.disabled = false;
     }
 }
 
@@ -2044,11 +2075,14 @@ function closeLottery(){
     if (effectsDiv) effectsDiv.innerHTML = "";
 }
 
+let spinning = false;
 async function spinLottery(){
+    if (spinning) return;                    // 抽獎中不能再按（一次扣 40）
     if(esgCoin < 40){
         toast("❌ ESG 幣不足！需要 40 ESG 幣進行抽獎");
         return;
     }
+    spinning = true;
 
     const resultDiv = document.getElementById("lotteryResult");
     const effectsDiv = document.getElementById("lotteryEffects");
@@ -2056,7 +2090,8 @@ async function spinLottery(){
     if (effectsDiv) effectsDiv.innerHTML = "";
 
     try {
-        const data = await apiRequest('/lottery/spin', 'POST');
+        const data = await apiRequest('/lottery/spin', 'POST', { requestId: requestIdFor('spin', 'spin') });
+        pendingSpend.spin = null;            // 有回應就結案；下一次是新的一抽
 
         if (!data.success) {
             await loadUserData();
@@ -2124,6 +2159,8 @@ async function spinLottery(){
         console.error('抽獎失敗:', error);
         toast('❌ 抽獎失敗，請稍後再試');
         resultDiv.innerHTML = '';
+    } finally {
+        spinning = false;
     }
 }
 
@@ -2739,7 +2776,7 @@ async function loadSupportDishes(opts) {
     try {
         const data = await apiRequest('/support/dishes', 'GET');
         if (!data.success) {
-            box.innerHTML = `<p>${data.message || '載入失敗'}</p>`;
+            box.innerHTML = `<p>${escapeText(data.message || '載入失敗')}</p>`;
             supportState.hasShortage = false;
             syncSupportPolling();
             return;
@@ -2751,7 +2788,7 @@ async function loadSupportDishes(opts) {
         supportState.awaitingHelp = Number(summary.awaitingHelp || 0);
 
         if (!data.dishes.length) {
-            box.innerHTML = `<p>${data.message || '今天還沒有紀錄'}</p>`;
+            box.innerHTML = `<p>${escapeText(data.message || '今天還沒有紀錄')}</p>`;
             renderSupportMeta();
             syncSupportPolling();
             return;
@@ -3250,7 +3287,7 @@ async function loadDevices() {
             apiRequest('/tech/devices', 'GET'),
             apiRequest('/tech/health', 'GET')
         ]);
-        if (!list.success) { box.innerHTML = `<p>${list.message || '載入失敗'}</p>`; return; }
+        if (!list.success) { box.innerHTML = `<p>${escapeText(list.message || '載入失敗')}</p>`; return; }
         techBuckets = list.buckets || [];
         renderFleetHealth(list.summary, health);
 
@@ -3275,27 +3312,29 @@ function renderFleetHealth(summary, health) {
            ${summary.lowBattery ? `　⚠️ 低電量 ${summary.lowBattery} 台` : ''}
            ${summary.withAuthFailures ? `　⚠️ 憑證失敗 ${summary.withAuthFailures} 台` : ''}</p>
         ${attention.length ? `<p class="dish-help">需要處理：${attention.map((a) =>
-            `${a.deviceId}（${a.reasons.join('、')}）`).join('　')}</p>` : ''}
+            `${escapeText(a.deviceId)}（${escapeText(a.reasons.join('、'))}）`).join('　')}</p>` : ''}
     `;
 }
 
 function renderDeviceCard(d) {
+    // 裝置自己回報的欄位（韌體、MAC、原因）與編號、標籤都可能被動過手腳：全部當文字
+    const id = escapeAttr(d.deviceId);
     const state = d.status === 'disabled' ? '⛔ 已停用'
         : d.online ? '🟢 上線'
         : d.lastSeenAt ? '🔴 離線' : '⚪ 從未連線';
     const bucketOptions = techBuckets.map((b) =>
-        `<option value="${b.id}" ${d.bucketId === b.id ? 'selected' : ''}>${b.label}</option>`).join('');
+        `<option value="${escapeAttr(b.id)}" ${d.bucketId === b.id ? 'selected' : ''}>${escapeText(b.label)}</option>`).join('');
 
     return `
         <div class="admin-row device-card ${d.provisioned ? '' : 'inactive'}">
             <div class="admin-row-main">
-                <strong>${d.deviceId}</strong> ${state}
+                <strong>${id}</strong> ${state}
                 <span class="field-hint">
-                    ${d.provisioned ? `${escapeText(classText(d) || d.classId)} · ${d.bucketLabel}` : '⚠️ 尚未綁定班級／桶別'}
+                    ${d.provisioned ? `${escapeText(classText(d) || d.classId)} · ${escapeText(d.bucketLabel)}` : '⚠️ 尚未綁定班級／桶別'}
                     　扣重 ${d.tareG}g　係數 ${Math.round(d.calibrationFactor * 100) / 100}
                     ${d.batteryPct != null ? `　電量 ${d.batteryPct}%` : ''}
                     ${d.rssi != null ? `　訊號 ${d.rssi}dBm` : ''}
-                    ${d.firmware ? `　韌體 ${d.firmware}` : ''}
+                    ${d.firmware ? `　韌體 ${escapeText(d.firmware)}` : ''}
                 </span>
                 <span class="field-hint">
                     ${d.lastSeenAt ? `最後上線 ${new Date(d.lastSeenAt).toLocaleString('zh-TW')}` : '尚未上線'}
@@ -3304,20 +3343,20 @@ function renderDeviceCard(d) {
                 </span>
             </div>
             <div class="admin-row-actions device-actions">
-                <input type="text" class="inline-input" placeholder="班級ID" value="${d.classId || ''}"
-                       data-role="dev-class" data-device-id="${d.deviceId}">
-                <select class="inline-input" data-role="dev-bucket" data-device-id="${d.deviceId}">
+                <input type="text" class="inline-input" placeholder="班級ID" value="${escapeAttr(d.classId || '')}"
+                       data-role="dev-class" data-device-id="${id}">
+                <select class="inline-input" data-role="dev-bucket" data-device-id="${id}">
                     <option value="">未指定桶別</option>${bucketOptions}
                 </select>
-                <button data-action="bindDevice" data-device-id="${d.deviceId}" class="check-btn">綁定</button>
-                <input type="number" class="inline-input" placeholder="盆重 g" data-role="dev-tare" data-device-id="${d.deviceId}">
-                <button data-action="setTareManual" data-device-id="${d.deviceId}" class="check-btn">設扣重</button>
-                <button data-action="setTareLatest" data-device-id="${d.deviceId}" class="check-btn">空盆歸零</button>
-                <button data-action="showReadings" data-device-id="${d.deviceId}" class="check-btn">最近讀數</button>
+                <button data-action="bindDevice" data-device-id="${id}" class="check-btn">綁定</button>
+                <input type="number" class="inline-input" placeholder="盆重 g" data-role="dev-tare" data-device-id="${id}">
+                <button data-action="setTareManual" data-device-id="${id}" class="check-btn">設扣重</button>
+                <button data-action="setTareLatest" data-device-id="${id}" class="check-btn">空盆歸零</button>
+                <button data-action="showReadings" data-device-id="${id}" class="check-btn">最近讀數</button>
                 <button data-action="deleteDeviceRow" data-device-id="${escapeAttr(d.deviceId)}"
                         class="danger-btn">刪除</button>
             </div>
-            <div class="device-readings hidden" id="readings-${d.deviceId}"></div>
+            <div class="device-readings hidden" id="readings-${id}"></div>
         </div>
     `;
 }
@@ -3338,8 +3377,8 @@ async function registerDevices() {
         }
         result.className = 'verify-result ok';
         // token 只會出現這一次，直接列出來讓技術員複製到燒錄工具
-        result.innerHTML = `✅ ${data.message}　<strong>${data.warning}</strong><br>` +
-            data.devices.map((x) => `<code>${x.deviceId}</code> → <code>${x.token}</code>`).join('<br>');
+        result.innerHTML = `✅ ${escapeText(data.message)}　<strong>${escapeText(data.warning)}</strong><br>` +
+            data.devices.map((x) => `<code>${escapeText(x.deviceId)}</code> → <code>${escapeText(x.token)}</code>`).join('<br>');
         await loadDevices();
     } catch (error) {
         result.className = 'verify-result error';

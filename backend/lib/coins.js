@@ -9,6 +9,9 @@
  *  - 只有學生持幣（COIN_HOLDER_ROLES）。家長、老師沒有幣系統，記帳層一律擋下。
  *  - 每一筆記 source（哪一種活動給的，見 config/schema.js 的 COIN_SOURCES），
  *    消耗類的 source 是 null。
+ *  - **當成真的錢**：增減量與餘額都必須是安全整數。NaN、小數、undefined 一律拒絕，
+ *    不會被悄悄當成 0（以前價格缺漏會變成「免費兌換」）。
+ *  - 不提供「不讀餘額直接 increment」的捷徑：每一筆都在 transaction 裡先讀再寫。
  */
 const { db, admin } = require('../config/firebase');
 const { COL, COIN_HOLDER_ROLES, COIN_SOURCES, ESG } = require('../config/schema');
@@ -20,6 +23,10 @@ const serverTime = () => admin.firestore.FieldValue.serverTimestamp();
 const FIELD = 'esgCoin';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
+
+/** 管理員單次調整的上限：手滑多打幾個 0 不該就這樣發出去。真的需要更多就分次、各寫原因。 */
+const MAX_ADJUST = 10000;
+const REASON_MAX = 200;
 
 /** 一筆總帳分錄。amount 正=獲得、負=消耗或沖銷。 */
 function ledgerEntry({ ownerId, amount, source = null, reason, refType, refId, date, by }) {
@@ -52,7 +59,9 @@ function ledgerEntry({ ownerId, amount, source = null, reason, refType, refId, d
 function applyInTx(tx, { userRef, user, delta, clampAtZero = false, ...entry }) {
   if (!COIN_HOLDER_ROLES.includes(user.role)) throw fail(400, '此身份沒有幣系統');
   const balance = Number(user[FIELD] || 0);
-  let d = Number(delta) || 0;
+  if (!Number.isSafeInteger(balance)) throw fail(500, '帳上餘額不是整數，已停止這筆異動，請管理員用資料檢查核對');
+  let d = Number(delta);
+  if (!Number.isSafeInteger(d)) throw fail(500, '幣的增減量必須是整數，已停止這筆異動');
   if (d < 0 && balance + d < 0) {
     if (!clampAtZero) throw fail(409, `ESG 幣不足（需 ${-d}，餘 ${balance}）`);
     d = -balance;
@@ -63,31 +72,13 @@ function applyInTx(tx, { userRef, user, delta, clampAtZero = false, ...entry }) 
   return d;
 }
 
-/** 個人加幣（家長簽到）。 */
-async function awardUser({ userId, amount, source, reason, refType, refId, date, role }) {
-  if (!userId) throw new Error('awardUser 缺少 userId');
-  const n = Number(amount) || 0;
-  if (n <= 0) return 0;
-  const holderRole = role || (await db.collection(COL.users).doc(userId).get()).get('role');
-  if (!COIN_HOLDER_ROLES.includes(holderRole)) {
-    throw new Error(`角色 ${holderRole} 沒有幣系統，不可記幣`);
-  }
-  const batch = db.batch();
-  batch.update(db.collection(COL.users).doc(userId), { [FIELD]: admin.firestore.FieldValue.increment(n) });
-  batch.set(db.collection(COL.coinTx).doc(), ledgerEntry({
-    ownerId: userId, amount: n, source, reason, refType, refId, date,
-  }));
-  await batch.commit();
-  return n;
-}
-
 /**
  * 個人消耗（抽獎）。
  * @param {(tx)=>void} [extra] 要跟扣幣一起成功或一起失敗的其他寫入（例如抽獎紀錄）
  */
 async function spendUser({ userId, amount, reason, refType, refId, date, extra }) {
-  const amt = Math.abs(Number(amount) || 0);
-  if (amt <= 0) throw new Error('消耗金額需為正數');
+  const amt = Number(amount);
+  if (!Number.isSafeInteger(amt) || amt <= 0) throw fail(500, '消耗金額需為正整數');
   const userRef = db.collection(COL.users).doc(userId);
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(userRef);
@@ -102,16 +93,19 @@ async function spendUser({ userId, amount, reason, refType, refId, date, extra }
 
 /** 管理員手動調整（可正可負；扣到負數會被拒絕）。 */
 async function adjustUser({ userId, amount, reason, by }) {
-  const n = Math.trunc(Number(amount));
-  if (!Number.isFinite(n) || n === 0) throw fail(400, '調整量需為非 0 的整數');
-  if (!String(reason || '').trim()) throw fail(400, '請寫下調整原因（會記在總帳上）');
+  const n = Number(amount);
+  if (!Number.isSafeInteger(n) || n === 0) throw fail(400, '調整量需為非 0 的整數');
+  if (Math.abs(n) > MAX_ADJUST) throw fail(400, `單次調整最多 ${MAX_ADJUST} 個 ESG 幣，需要更多請分次並各自寫明原因`);
+  const why = String(reason || '').trim();
+  if (!why) throw fail(400, '請寫下調整原因（會記在總帳上）');
+  if (why.length > REASON_MAX) throw fail(400, `原因請在 ${REASON_MAX} 字以內`);
   const userRef = db.collection(COL.users).doc(userId);
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(userRef);
     if (!snap.exists) throw fail(404, '查無此使用者');
     const user = snap.data();
     const applied = applyInTx(tx, {
-      userRef, user, delta: n, source: 'admin', reason: String(reason).trim(), refType: 'admin_adjust', by,
+      userRef, user, delta: n, source: 'admin', reason: why, refType: 'admin_adjust', by,
     });
     return { applied, balanceAfter: Number(user[FIELD] || 0) + applied };
   });
@@ -119,9 +113,9 @@ async function adjustUser({ userId, amount, reason, by }) {
 
 module.exports = {
   FIELD,
+  MAX_ADJUST,
   ledgerEntry,
   applyInTx,
-  awardUser,
   spendUser,
   adjustUser,
 };

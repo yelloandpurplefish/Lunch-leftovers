@@ -104,6 +104,10 @@ const registerDevices = async (req, res) => {
     const count = Math.min(Math.max(parseInt(req.body.count, 10) || 1, 1), 50);
     const prefix = norm(req.body.prefix) || 'esp32';
     const explicitId = norm(req.body.deviceId);
+    // 裝置編號會變成文件 id、也會顯示在畫面上：只收英數、底線、連字號
+    if (!/^[A-Za-z0-9_-]{1,30}$/.test(prefix)) return bad(res, 400, '前綴只能用英數、底線與連字號（最多 30 字）');
+    if (explicitId && !/^[A-Za-z0-9_-]{1,40}$/.test(explicitId)) return bad(res, 400, '裝置編號只能用英數、底線與連字號（最多 40 字）');
+    if (norm(req.body.label).length > 40) return bad(res, 400, '標籤最多 40 字');
 
     if (explicitId && count > 1) {
       return bad(res, 400, '指定 deviceId 時一次只能註冊一台');

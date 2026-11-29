@@ -16,6 +16,7 @@ const { getDayMenu } = require('../lib/dailyMenu');
 const plateModel = require('../lib/plateModel');
 const plates = require('../lib/plates');
 const { targetClassId } = require('../middleware/auth');
+const { boundStudentOf } = require('../lib/roster');
 
 const bad = (res, status, message, extra = {}) => res.status(status).json({ success: false, message, ...extra });
 
@@ -71,11 +72,10 @@ const getTodayScan = async (req, res) => {
     let uid = req.user.uid;
     let forChild = null;
     if (req.user.role === ROLES.PARENT) {
-      const sid = req.user.boundStudentId;
-      const child = sid ? await db.collection(COL.users).doc(String(sid)).get() : null;
-      if (!child || !child.exists || child.data().role !== ROLES.STUDENT) return bad(res, 400, '此家長帳號尚未綁定學生');
+      const child = await boundStudentOf(req.user);
+      if (!child) return bad(res, 400, '此家長帳號尚未綁定學生');
       uid = child.id;
-      forChild = child.data().displayName || null;
+      forChild = child.displayName || null;
     }
     const [menu, snap, recent, tiers] = await Promise.all([
       getDayMenu(date),

@@ -85,6 +85,14 @@ function resolveTestPassword() {
   };
 }
 
+/**
+ * 啟動日誌裡怎麼寫測試密碼：只有連模擬器時印明碼（本機開發方便）；
+ * 連正式資料庫時不印（OWASP A09：主機商的日誌介面看得到，密碼不該出現在日誌裡）。
+ */
+function shownPassword(password, env = process.env) {
+  return env.FIRESTORE_EMULATOR_HOST ? password : '（不顯示，見 .env 的 TEST_USER_PASSWORD）';
+}
+
 /** 是否要建立測試帳號：正式環境需明確開啟，開發環境預設開啟。*/
 function shouldSeedTestAccounts() {
   const flag = process.env.SEED_TEST_ACCOUNTS;
@@ -99,4 +107,5 @@ module.exports = {
   isProduction,
   resolveTestPassword,
   shouldSeedTestAccounts,
+  shownPassword,
 };

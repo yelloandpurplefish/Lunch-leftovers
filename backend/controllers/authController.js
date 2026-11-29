@@ -235,7 +235,22 @@ const login = async (req, res) => {
 };
 
 /** 登出只在瀏覽器端清掉 token；要讓所有裝置一起失效，請管理員重設密碼。 */
-const logout = async (req, res) => res.status(200).json({ success: true, message: '登出成功' });
+/**
+ * POST /api/auth/logout（需要登入）
+ * 登入是無狀態的 JWT，光是瀏覽器刪掉 token，被複製走的 token 仍然有效到過期。
+ * 登出時把 tokenVersion 加一：這個帳號已經發出的所有登入一起失效（在所有裝置上登出）。
+ */
+const logout = async (req, res) => {
+  try {
+    await db.collection(COL.users).doc(req.user.uid).update({
+      tokenVersion: admin.firestore.FieldValue.increment(1),
+    });
+    return res.status(200).json({ success: true, message: '已登出（所有裝置上的登入都已失效）' });
+  } catch (error) {
+    console.error('登出失敗:', error);
+    return res.status(500).json({ success: false, message: '登出失敗' });
+  }
+};
 
 /**
  * POST /api/auth/verify-student —— 家長註冊前先確認孩子的帳密（不建立任何資料）。

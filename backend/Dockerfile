@@ -5,7 +5,8 @@
 # 因為 server.js 是用 express.static(path.join(__dirname, '..')) 服務前端，
 # 也就是 index.html / app.js / style.css 都在 backend 的**上一層**。
 # 只複製 backend 進去的話，網頁會 404 而 API 看起來卻是好的——很難查。
-FROM node:20-slim
+# Node 20 已在 2026 年 4 月停止安全更新，改用 22 LTS
+FROM node:22-slim
 
 WORKDIR /srv/lunch-leftovers
 

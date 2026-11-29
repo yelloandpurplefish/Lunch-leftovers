@@ -40,6 +40,8 @@ function apiKey(req) {
   return `ip:${req.ip}`;
 }
 
+const { securityEvent } = require('./securityLog');
+
 function isDevicePath(req) {
   return String(req.originalUrl || '').startsWith('/api/device/');
 }
@@ -51,14 +53,19 @@ function createApiLimiter() {
     keyGenerator: apiKey,
     skip: isDevicePath,
     message: { success: false, message: '請求過於頻繁，請稍後再試' },
+    handler: (req, res, next, options) => {
+      securityEvent('rate_limited', req);
+      res.status(options.statusCode).json(options.message);
+    },
     standardHeaders: true,
     legacyHeaders: false,
   });
 }
 
-/** controller 判定「帳號或密碼不對」時呼叫；只有這種回應會佔用失敗額度。 */
+/** controller 判定「帳號或密碼不對」時呼叫；只有這種回應會佔用失敗額度，也會留一筆安全紀錄。 */
 function markCredentialFailure(res) {
   res.locals.credentialFailure = true;
+  if (res.req) securityEvent('credential_failure', res.req, { account: targetAccount(res.req) || null });
 }
 
 /** 這次請求在猜哪個帳號的密碼。 */
@@ -76,6 +83,11 @@ function credentialLimiter({ max, key, message }) {
     skipSuccessfulRequests: true,
     requestWasSuccessful: (req, res) => !res.locals.credentialFailure,
     message: { success: false, message },
+    // 被鎖住的那一刻留紀錄：同一個帳號一直被鎖，多半是有人在猜密碼
+    handler: (req, res, next, options) => {
+      securityEvent('credential_lockout', req, { account: targetAccount(req) || null });
+      res.status(options.statusCode).json(options.message);
+    },
     standardHeaders: true,
     legacyHeaders: false,
   });

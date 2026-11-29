@@ -33,7 +33,7 @@ const { db } = require('../config/firebase');
 const { COL, ids, COIN_HOLDER_ROLES, ROLES, STATS } = require('../config/schema');
 const { daysAgo, rangeYmd, isYmd, today } = require('../lib/dates');
 const { targetClassId } = require('../middleware/auth');
-const { classLabel, canonicalClassName } = require('../lib/roster');
+const { classLabel, canonicalClassName, boundStudentOf } = require('../lib/roster');
 
 const bad = (res, status, message) => res.status(status).json({ success: false, message });
 const round = (v, d = 1) => Math.round(Number(v) * Math.pow(10, d)) / Math.pow(10, d);
@@ -506,9 +506,9 @@ const getCleanYesterday = async (req, res) => {
 
     // 家長沒有班級：標出孩子的班
     let myClassId = req.user.classId || null;
-    if (!myClassId && req.user.role === ROLES.PARENT && req.user.boundStudentId) {
-      const child = await db.collection(COL.users).doc(String(req.user.boundStudentId)).get();
-      myClassId = child.exists ? child.data().classId || null : null;
+    if (!myClassId && req.user.role === ROLES.PARENT) {
+      const child = await boundStudentOf(req.user);
+      myClassId = child ? child.classId || null : null;
     }
     const rows = classIds.map((cid) => {
       const c = classes.get(cid) || {};

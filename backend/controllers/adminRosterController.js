@@ -552,6 +552,9 @@ const updateUser = handle('更新帳號', async (req, res) => {
       return bad(res, 400, '家長帳號與其他角色不能互換（家長需經孩子資料驗證）；不需要的話請停用或刪除');
     }
     if (u.id === req.user.uid) return bad(res, 400, '不能改自己的角色');
+    if (COIN_HOLDER_ROLES.includes(u.role) && !COIN_HOLDER_ROLES.includes(body.role) && Number(u.esgCoin || 0) !== 0) {
+      return bad(res, 409, `這個帳號還有 ${Number(u.esgCoin || 0)} 個 ESG 幣，請先用「調整 ESG」歸零（寫明原因）再改身分，幣不能憑空消失`);
+    }
     role = body.role;
     updates.role = role;
     if (COIN_HOLDER_ROLES.includes(role) && u.esgCoin === undefined) updates.esgCoin = 0;

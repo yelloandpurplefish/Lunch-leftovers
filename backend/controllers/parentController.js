@@ -14,18 +14,13 @@ const { today, isYmd, daysAgo } = require('../lib/dates');
 const { applyInTx } = require('../lib/coins');
 const plates = require('../lib/plates');
 const { recentOf, summarizeRecent } = require('./plateController');
-const { classLabel } = require('../lib/roster');
+const { classLabel, boundStudentOf } = require('../lib/roster');
 
 const serverTime = () => admin.firestore.FieldValue.serverTimestamp();
 const bad = (res, status, message, extra = {}) => res.status(status).json({ success: false, message, ...extra });
 
-async function loadBoundStudent(req) {
-  const studentId = req.user.boundStudentId;
-  if (!studentId) return null;
-  const snap = await db.collection(COL.users).doc(studentId).get();
-  if (!snap.exists || snap.data().role !== ROLES.STUDENT) return null;
-  return { id: snap.id, ...snap.data() };
-}
+/** 綁定的孩子（兩邊都對得上才算，見 lib/roster.js 的 boundStudentOf）。 */
+const loadBoundStudent = (req) => boundStudentOf(req.user);
 
 /**
  * 評論的長度限制。
@@ -82,6 +77,11 @@ const parentSignIn = async (req, res) => {
     const result = await db.runTransaction(async (tx) => {
       const [existing, studentSnap] = await Promise.all([tx.get(ref), tx.get(studentRef)]);
       if (existing.exists) return { already: true, comment: existing.data().comment || null };
+      // 交易內再確認一次綁定：兩邊都對得上、學生仍在籍，才替他加幣
+      const s = studentSnap.exists ? studentSnap.data() : null;
+      if (!s || s.role !== ROLES.STUDENT || s.isActive === false || s.parentUserId !== req.user.uid) {
+        throw Object.assign(new Error('綁定已經失效，請聯絡學校'), { status: 409 });
+      }
       const reward = applyInTx(tx, {
         userRef: studentRef,
         user: studentSnap.data(),
