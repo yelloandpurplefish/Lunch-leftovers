@@ -127,6 +127,7 @@ async function adminTab(el) {
     if (tab === 'settings') {
         await loadCoinRules();
         await loadShopState();
+        await loadLotteryPool();
         await loadBucketTare();
     }
     if (tab === 'rewards') await loadAdminRewards();
@@ -1147,7 +1148,7 @@ async function publishNotice() {
     const title = ($id('noticeTitleInput').value || '').trim();
     const body = ($id('noticeBodyInput').value || '').trim();
     const type = $id('noticeScope').value;
-    const includeParents = $id('noticeParents').checked;
+    const audience = ($id('noticeAudience') || {}).value || 'members';
     const result = $id('noticePublishResult');
     const say = (ok, msg) => { if (result) { result.className = 'verify-result ' + (ok ? 'ok' : 'error'); result.textContent = (ok ? '✅ ' : '⚠️ ') + msg; } };
     if (!title || !body) return say(false, '請填寫標題與內容');
@@ -1160,13 +1161,82 @@ async function publishNotice() {
         if (!scope.account) return say(false, '請填寫要通知的帳號');
         label = scope.account;
     }
-    if (!confirm(`確定發布給「${label}${includeParents ? '（含家長）' : ''}」？發出後收件人馬上看得到。`)) return;
-    const d = await adminCall('POST', '/admin/notices', { title, body, scope, includeParents }, { quiet: true });
+    const suffix = { members: '', both: '（含家長）', parents: '（只發家長）' }[audience] || '';
+    if (!confirm(`確定發布給「${label}${suffix}」？發出後收件人馬上看得到。`)) return;
+    const d = await adminCall('POST', '/admin/notices', { title, body, scope, audience }, { quiet: true });
     if (!d) return say(false, '發布失敗');
     say(true, d.message);
     $id('noticeTitleInput').value = '';
     $id('noticeBodyInput').value = '';
     await loadAdminNotices();
+}
+
+// ── 抽獎獎池 ────────────────────────────────────────────────────────
+
+async function loadLotteryPool() {
+    const box = $id('lotteryPoolList');
+    if (!box) return;
+    const d = await adminCall('GET', '/admin/lottery-prizes', null, { quiet: true });
+    if (!d) { box.innerHTML = '<p>載入失敗</p>'; return; }
+    if (!d.prizes.length) {
+        box.innerHTML = '<p class="empty-state">⚠️ 獎池是空的：學生現在不能抽獎。用下面加入獎品。</p>';
+        return;
+    }
+    const tierOpts = (cur) => Object.entries(d.tiers).map(([k, v]) => opt(k, v, k === cur)).join('');
+    box.innerHTML = (d.available ? '' : '<p class="dish-help">⚠️ 目前沒有抽得到的獎品（都停用或沒庫存），學生不能抽獎。</p>')
+        + `<div class="table-scroll"><table class="data-table pool-table">
+            <thead><tr><th>獎品</th><th>等級</th><th class="num">權重</th><th class="num">庫存</th><th class="num">機率</th><th>啟用</th><th></th></tr></thead>
+            <tbody>${d.prizes.map((p) => {
+                const id = escapeAttr(p.id);
+                return `<tr class="${p.available ? '' : 'inactive'}">
+                    <td><input type="text" id="pool-name-${id}" maxlength="30" value="${escapeAttr(p.name)}" aria-label="獎品名稱"></td>
+                    <td><select id="pool-tier-${id}" aria-label="等級">${tierOpts(p.tier)}</select></td>
+                    <td class="num"><input type="number" id="pool-weight-${id}" min="1" step="1" value="${Number(p.weight) || 1}" aria-label="權重"></td>
+                    <td class="num"><input type="number" id="pool-stock-${id}" min="0" step="1" value="${p.stock === null || p.stock === undefined ? '' : Number(p.stock)}" placeholder="不限" aria-label="庫存"></td>
+                    <td class="num">${p.available ? `${p.chancePct}%` : '—'}</td>
+                    <td><input type="checkbox" id="pool-active-${id}" ${p.active !== false ? 'checked' : ''} aria-label="啟用"></td>
+                    <td class="reward-actions">
+                        <button class="small" data-action="savePoolPrize" data-id="${id}">儲存</button>
+                        <button class="small danger-btn" data-action="deletePoolPrize" data-id="${id}" data-name="${escapeAttr(p.name)}">刪除</button>
+                    </td>
+                </tr>`;
+            }).join('')}</tbody></table></div>`;
+}
+
+const poolStock = (v) => (String(v).trim() === '' ? null : Number(v));
+
+async function addPoolPrize() {
+    const name = ($id('poolNewName').value || '').trim();
+    if (!name) return notify('請填寫獎品名稱', false);
+    const d = await adminCall('POST', '/admin/lottery-prizes', {
+        name,
+        tier: $id('poolNewTier').value,
+        weight: Number($id('poolNewWeight').value),
+        stock: poolStock($id('poolNewStock').value),
+        active: true,
+    });
+    if (!d) return;
+    $id('poolNewName').value = '';
+    $id('poolNewStock').value = '';
+    await loadLotteryPool();
+}
+
+async function savePoolPrize(el) {
+    const id = el.dataset.id;
+    const d = await adminCall('PATCH', `/admin/lottery-prizes/${encodeURIComponent(id)}`, {
+        name: $id(`pool-name-${id}`).value,
+        tier: $id(`pool-tier-${id}`).value,
+        weight: Number($id(`pool-weight-${id}`).value),
+        stock: poolStock($id(`pool-stock-${id}`).value),
+        active: $id(`pool-active-${id}`).checked,
+    });
+    if (d) await loadLotteryPool();
+}
+
+async function deletePoolPrize(el) {
+    if (!confirm(`確定把「${el.dataset.name}」移出獎池？已經抽中的紀錄不受影響。`)) return;
+    const d = await adminCall('DELETE', `/admin/lottery-prizes/${encodeURIComponent(el.dataset.id)}`);
+    if (d) await loadLotteryPool();
 }
 
 // ── 系統問題回報：標記處理階段 ──────────────────────────────────────
@@ -1216,6 +1286,9 @@ Object.assign(ACTION_HANDLERS, {
     syncNoticeScope: () => syncNoticeScope(),
     publishNotice: () => publishNotice(),
     loadAdminReports: () => loadAdminReports(),
+    addPoolPrize: () => addPoolPrize(),
+    savePoolPrize: (el) => savePoolPrize(el),
+    deletePoolPrize: (el) => deletePoolPrize(el),
     updateReport: (el) => updateReport(el),
     openClassFromOverview: (el) => openClassFromOverview(el),
     selectClass: (el) => selectClass(el),

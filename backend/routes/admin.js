@@ -19,6 +19,7 @@ const {
 const consistency = require('../lib/consistency');
 const noticeCtl = require('../controllers/noticeController');
 const rewardCtl = require('../controllers/rewardController');
+const poolCtl = require('../controllers/lotteryPoolController');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { ROLES } = require('../config/schema');
 
@@ -58,6 +59,11 @@ router.post('/sync/menus', ...adminOnly, syncMenus);
 router.get('/shop', ...adminOnly, getShop);
 router.put('/shop', ...adminOnly, updateShop);
 router.put('/lottery', ...adminOnly, updateLottery);
+// 抽獎獎池
+router.get('/lottery-prizes', ...adminOnly, poolCtl.listPrizes);
+router.post('/lottery-prizes', ...adminOnly, poolCtl.createPrize);
+router.patch('/lottery-prizes/:id', ...adminOnly, poolCtl.updatePrize);
+router.delete('/lottery-prizes/:id', ...adminOnly, poolCtl.deletePrize);
 // 系統公告（發布＋紀錄）、問題回報（處理階段）、待處理獎勵（發放／取消退幣）
 router.get('/notices', ...adminOnly, noticeCtl.adminListNotices);
 router.post('/notices', ...adminOnly, noticeCtl.adminPublishNotice);

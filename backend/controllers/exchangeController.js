@@ -2,6 +2,7 @@ const { db, admin } = require('../config/firebase');
 const { COIN_HOLDER_ROLES } = require('../config/schema');
 const { getShopState, closedReason, getLotteryState, lotteryClosedReason } = require('../lib/shop');
 const { applyInTx } = require('../lib/coins');
+const lotteryPool = require('../lib/lotteryPool');
 
 /** 文件 id 只收英數、底線、連字號：擋掉「a/b/c」這種會指到別的集合的路徑。 */
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -189,14 +190,16 @@ const getExchangeItems = async (req, res) => {
 
     // 關閉期間仍回商品清單（學生看得到獎品才有動機），
     // 但要讓前端知道現在換不了，否則按下去才吃 503 體驗很差。
-    const [shop, lottery] = await Promise.all([getShopState(), getLotteryState()]);
+    const [shop, lottery, poolReady] = await Promise.all([getShopState(), getLotteryState(), lotteryPool.hasAvailable()]);
+    // 抽獎：開關打開、而且獎池裡有抽得到的獎品，才能抽
+    const lotteryOpen = lottery.enabled && poolReady;
     res.status(200).json({
       success: true,
       items,
       shopEnabled: shop.enabled,
       shopClosedReason: shop.enabled ? null : closedReason(shop),
-      lotteryEnabled: lottery.enabled,
-      lotteryClosedReason: lottery.enabled ? null : lotteryClosedReason(lottery)
+      lotteryEnabled: lotteryOpen,
+      lotteryClosedReason: lotteryOpen ? null : (!lottery.enabled ? lotteryClosedReason(lottery) : '獎池目前是空的，暫停抽獎')
     });
   } catch (error) {
     console.error('獲取物品列表失敗:', error);

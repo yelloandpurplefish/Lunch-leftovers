@@ -637,6 +637,26 @@
                 <p id="lotteryToggleMeta" class="field-hint"></p>
             </section>
 
+            <!-- 抽獎獎池：一個獎品一筆，依權重抽；獎池空了抽獎自動暫停 -->
+            <section class="admin-section lottery-pool-card">
+                <h3>🎁 抽獎獎池</h3>
+                <p class="field-hint">每抽一次依權重抽一個：機率＝這個獎品的權重 ÷ 目前抽得到的獎品權重總和。
+                    庫存留空＝不限，抽到 0 就不會再被抽到；停用的也不會被抽到。大獎會上全站公告。
+                    <strong>獎池是空的時抽獎自動暫停</strong>，學生不會被扣幣。</p>
+                <div id="lotteryPoolList">載入中...</div>
+                <div class="inline-form pool-new">
+                    <input type="text" id="poolNewName" maxlength="30" placeholder="獎品名稱" aria-label="獎品名稱">
+                    <select id="poolNewTier" aria-label="等級">
+                        <option value="small">小獎</option>
+                        <option value="rare">稀有獎</option>
+                        <option value="grand">大獎</option>
+                    </select>
+                    <input type="number" id="poolNewWeight" min="1" step="1" value="10" aria-label="權重" title="權重">
+                    <input type="number" id="poolNewStock" min="0" step="1" placeholder="庫存（空＝不限）" aria-label="庫存">
+                    <button data-action="addPoolPrize">＋ 加入獎池</button>
+                </div>
+            </section>
+
             <!-- 桶型皮重：全校共用。量測時要指定用哪一台秤。 -->
             <section class="admin-section tare-card">
                 <h3>⚖️ 桶型扣重（空桶重）</h3>
@@ -767,10 +787,15 @@
                     <select id="noticeClass" class="hidden" aria-label="班級"></select>
                     <input type="text" id="noticeAccount" class="hidden" placeholder="帳號（學號或 Email）" aria-label="帳號">
                 </div>
-                <label class="sync-opt">
-                    <input type="checkbox" id="noticeParents">
-                    也發給家長（發給個人時，只有對學生有效：會一起發給他的家長）
-                </label>
+                <div class="form-row">
+                    <label for="noticeAudience">收件對象</label>
+                    <select id="noticeAudience">
+                        <option value="members">學生與老師</option>
+                        <option value="both">學生、老師與家長</option>
+                        <option value="parents">只發家長</option>
+                    </select>
+                </div>
+                <p class="field-hint">家長＝範圍內學生的家長。發給「某個人」時，家長只對學生有效（發給他的家長）。</p>
                 <div class="sync-actions">
                     <button data-action="publishNotice">📣 發布</button>
                 </div>

@@ -17,6 +17,11 @@
  *   某個人          user:<uid>                     那個帳號本人
  *   ＋含家長        user:<uid>:parents             那位學生的家長
  *
+ * 收件對象（audience）三選一：
+ *   members  學生與老師（範圍本身的鍵）
+ *   both     學生、老師與家長（兩種鍵都放）
+ *   parents  只發家長（只放 :parents 的鍵）
+ *
  * 家長的孩子以「兩邊都對得上的綁定」為準（lib/roster.js 的 boundStudentOf）。
  *
  * ## 個人通知
@@ -37,6 +42,8 @@ const { COL, ROLES } = require('../config/schema');
 const { boundStudentOf, classLabel } = require('./roster');
 
 const SCOPES = ['all', 'grade', 'class', 'user'];
+const AUDIENCES = ['members', 'both', 'parents'];
+const AUDIENCE_SUFFIX = { members: '', both: '（含家長）', parents: '（只發家長）' };
 const TITLE_MAX = 60;
 const BODY_MAX = 2000;
 const LIST_LIMIT = 30;
@@ -45,15 +52,18 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 const serverTime = () => admin.firestore.FieldValue.serverTimestamp();
 
 /** 一則公告的收件鍵。 */
-function keysForScope(scope, includeParents) {
-  const p = Boolean(includeParents);
+function keysForScope(scope, audience = 'members') {
+  let base;
   switch (scope.type) {
-    case 'all': return p ? ['all', 'all:parents'] : ['all'];
-    case 'grade': return [`grade:${scope.grade}`, ...(p ? [`grade:${scope.grade}:parents`] : [])];
-    case 'class': return [`class:${scope.classId}`, ...(p ? [`class:${scope.classId}:parents`] : [])];
-    case 'user': return [`user:${scope.userId}`, ...(p ? [`user:${scope.userId}:parents`] : [])];
+    case 'all': base = 'all'; break;
+    case 'grade': base = `grade:${scope.grade}`; break;
+    case 'class': base = `class:${scope.classId}`; break;
+    case 'user': base = `user:${scope.userId}`; break;
     default: throw fail(400, '未知的發布範圍');
   }
+  if (audience === 'parents') return [`${base}:parents`];
+  if (audience === 'both') return [base, `${base}:parents`];
+  return [base];
 }
 
 /** 一個使用者的收件鍵（最多 5 個，遠低於 array-contains-any 的 30 個上限）。 */
@@ -111,7 +121,7 @@ async function resolveScope(raw) {
  * @param {{title:string, body:string, scope:object, includeParents?:boolean,
  *          kind?:'announcement'|'personal', by?:string|null, byName?:string|null}} p
  */
-async function publishNotice({ title, body, scope, includeParents = false, kind = 'announcement', by = null, byName = null, source = 'admin' }) {
+async function publishNotice({ title, body, scope, audience, includeParents = false, kind = 'announcement', by = null, byName = null, source = 'admin' }) {
   const t = String(title || '').trim();
   const b = String(body || '').replace(/\r\n/g, '\n').trim();
   if (!t) throw fail(400, '請填寫標題');
@@ -119,23 +129,30 @@ async function publishNotice({ title, body, scope, includeParents = false, kind 
   if (!b) throw fail(400, '請填寫內容');
   if (b.length > BODY_MAX) throw fail(400, `內容最多 ${BODY_MAX} 字`);
   const s = await resolveScope(scope);
-  // 「含家長」只對有家長的對象有意義：發給單一個人時，那個人要是學生
-  const parents = Boolean(includeParents) && !(s.type === 'user' && s.role !== ROLES.STUDENT);
+  // 舊的呼叫方式（includeParents）照樣可以用
+  let aud = audience || (includeParents ? 'both' : 'members');
+  if (!AUDIENCES.includes(aud)) throw fail(400, '收件對象需為：學生與老師／含家長／只發家長');
+  // 家長只對學生有意義：發給單一個人時，那個人要是學生
+  if (s.type === 'user' && s.role !== ROLES.STUDENT) {
+    if (aud === 'parents') throw fail(400, '只發家長時，對象要是學生（會發給他的家長）');
+    aud = 'members';
+  }
   const ref = db.collection(COL.notices).doc();
   await ref.set({
     title: t,
     body: b,
     kind: kind === 'personal' ? 'personal' : 'announcement',
     scope: { type: s.type, grade: s.grade || null, classId: s.classId || null, userId: s.userId || null, label: s.label },
-    includeParents: parents,
-    audienceKeys: keysForScope(s, parents),
+    audience: aud,
+    includeParents: aud !== 'members',
+    audienceKeys: keysForScope(s, aud),
     createdAt: serverTime(),
     createdBy: by,
     createdByName: byName,
     // admin＝管理員在面板發布；其他（reward、report…）是系統自動發的個人通知
     source: String(source || 'admin').slice(0, 20),
   });
-  return { id: ref.id, scopeLabel: s.label + (parents ? '（含家長）' : '') };
+  return { id: ref.id, scopeLabel: s.label + AUDIENCE_SUFFIX[aud] };
 }
 
 /**
@@ -200,7 +217,7 @@ async function markSeen(uid) {
 }
 
 module.exports = {
-  SCOPES, TITLE_MAX, BODY_MAX,
+  SCOPES, AUDIENCES, AUDIENCE_SUFFIX, TITLE_MAX, BODY_MAX,
   keysForScope, keysForUser, resolveScope,
   publishNotice, notifyUser, listForUser, unreadCount, markSeen,
 };

@@ -12,6 +12,8 @@ const COL = {
   users: 'users',
   taskRecords: 'task_records',
   lotteryRecords: 'lottery_records',
+  /** 抽獎獎池：一個獎品一筆（名稱、等級、權重、庫存、啟用），管理員在面板管理。 */
+  lotteryPrizes: 'lottery_prizes',
   exchangeRecords: 'exchange_records',
   rewardItems: 'reward_items',
   systemConfig: 'system_config',

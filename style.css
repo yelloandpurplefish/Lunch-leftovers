@@ -3888,3 +3888,45 @@ html{
 
 /* 剩一半以上設成扣幣時，額度與結果用另一個顏色 */
 .tier-reward.minus, .plate-coins.minus{ color:var(--danger); }
+
+/* ── 抽獎結果與特效（以前寫在 style 屬性裡，被 CSP 擋掉，定位全部失效） ──
+   「恭喜中獎」放在獎品名稱上方（不再疊在中間）；特效只播一次，播完由 app.js 清掉；
+   特效層在結果與按鈕之下，不會擋住「開始抽獎」和關閉鈕。 */
+.prize-result .lottery-congrats{
+    position:static;
+    transform:none;
+    display:block;
+    margin:0 0 8px;
+    font-size:24px;
+    white-space:normal;
+    animation:popText .6s ease-out both;
+}
+.prize-result.grand .lottery-congrats{ color:#0091ea; text-shadow:0 0 12px #8fd3ff; }
+.prize-result.grand .prize-name{ font-size:26px; color:#00aaff; text-shadow:0 0 20px #00aaff; }
+.prize-result.grand .prize-type{ font-size:20px; }
+.prize-claim{ margin:8px 0 0; font-size:13px; color:var(--muted); }
+.meteor.fly{ top:0; right:0; animation:meteorFall 1.2s ease-in forwards; }
+.impact.rare-hit{ bottom:30px; right:40px; animation:impactFlash .6s ease-out 1.1s both; }
+.impact.grand-hit{
+    top:75%;
+    left:50%;
+    width:120px;
+    height:120px;
+    margin-left:-60px;
+    background:radial-gradient(circle, rgba(0,170,255,0.8) 0%, transparent 70%);
+    animation:impactFlash 1.5s ease-out both;
+}
+/* 光柱：長出來、閃兩下就停（以前無限閃爍） */
+.lottery-effects .light-pillar{ animation:pillarGrow 1.2s ease-out forwards, pillarGlow 1.5s ease-in-out 1s 2; }
+.lottery-content .spin-btn{ position:relative; z-index:10; }
+.lottery-content .close-btn{ z-index:11; }
+.lottery-content .spin-btn:disabled{ background:#bdbdbd; cursor:not-allowed; transform:none; }
+
+/* 抽獎獎池（管理員設定） */
+.pool-table input[type="text"]{ width:100%; min-width:120px; }
+.pool-table input[type="number"]{ width:84px; }
+.pool-table tr.inactive td{ opacity:.6; }
+.pool-new{ display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+.pool-new input[type="text"]{ flex:1 1 160px; min-width:0; }
+.pool-new input[type="number"]{ width:130px; }
+#poolNewStock{ width:170px; }

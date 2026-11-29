@@ -10,7 +10,7 @@
  *
  *  管理員：
  *   GET  /api/admin/notices                發布過的公告（最新 100 則）
- *   POST /api/admin/notices                發布：{ title, body, scope:{type,grade,classId,userId|account}, includeParents }
+ *   POST /api/admin/notices                發布：{ title, body, scope:{type,grade,classId,userId|account}, audience: members|both|parents }
  *   GET  /api/admin/reports?status=        問題回報（open＝還沒結案；all＝全部，含歷史）
  *   PATCH /api/admin/reports/:id           標記處理階段：{ status, note }，每一次都留在歷程裡
  */
@@ -158,7 +158,9 @@ const adminListNotices = handle('取得公告紀錄', async (req, res) => {
       title: n.title,
       body: n.body,
       kind: n.kind || 'announcement',
-      scopeLabel: ((n.scope && n.scope.label) || '') + (n.includeParents ? '（含家長）' : ''),
+      // 舊公告沒有 audience 欄位：用 includeParents 推回來
+      scopeLabel: ((n.scope && n.scope.label) || '')
+        + notices.AUDIENCE_SUFFIX[n.audience || (n.includeParents ? 'both' : 'members')],
       createdAt: toIso(n.createdAt),
       createdByName: n.createdByName || null,
     };
@@ -180,6 +182,7 @@ const adminPublishNotice = handle('發布公告', async (req, res) => {
     title: b.title,
     body: b.body,
     scope,
+    audience: typeof b.audience === 'string' ? b.audience : undefined,
     includeParents: b.includeParents === true,
     kind: 'announcement',
     by: req.user.uid,

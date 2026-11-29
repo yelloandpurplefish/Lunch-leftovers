@@ -72,13 +72,20 @@ async function refreshAll({ quiet = false } = {}) {
   if (!currentUser || refreshing) return;
   refreshing = true;
   setRefreshing(true);
+  const startedAt = Date.now();
   try {
     await loadUserData();
     if (!currentUser) return;
     applyRoleView();
     const tasks = [loadTodayMenu(), loadRoleData(), loadNoticeBadge()];
     if (currentUser.role !== 'technician' && currentUser.role !== 'parent') tasks.push(loadLotteryAnnouncement());
-    await Promise.all(tasks);
+    // allSettled：某一塊失敗不影響其他塊，也一定會走到最後把 ⟳ 停下來
+    await Promise.allSettled(tasks);
+    // 各區塊會自己吞掉錯誤；這次更新途中有請求逾時，就別說「已更新」
+    if (lastTimeoutAt >= startedAt) {
+      toast('伺服器沒有回應（可能正在喚醒或網路不穩），畫面上的資料可能不是最新的，請稍後再按 ⟳', false);
+      return;
+    }
     lastFullRefreshAt = Date.now();
     currentDay = todayKey();
     markRefreshed();
@@ -296,7 +303,7 @@ async function verifyStudentBinding() {
   result.textContent = '';
 
   try {
-    const response = await fetch(`${API_BASE_URL}/auth/verify-student`, {
+    const response = await fetchWithTimeout(`${API_BASE_URL}/auth/verify-student`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -331,7 +338,7 @@ async function handleLogin() {
   errorElement.textContent = '';
 
   try {
-    const response = await fetch(`${API_BASE_URL}/auth/login`, {
+    const response = await fetchWithTimeout(`${API_BASE_URL}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ account: email, password })
@@ -392,7 +399,7 @@ async function handleRegister() {
   errorElement.textContent = '';
 
   try {
-    const response = await fetch(`${API_BASE_URL}/auth/register`, {
+    const response = await fetchWithTimeout(`${API_BASE_URL}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ role: 'parent', account, password, displayName: name, studentAccount, studentPassword })
@@ -655,6 +662,33 @@ function getValidIdToken() {
 }
 
 // API 請求輔助函數
+/**
+ * 加上逾時的 fetch。以前沒有逾時：伺服器沒回應（主機剛喚醒、網路斷掉）時請求會一直掛著，
+ * ⟳ 一直轉、之後的自動更新也全部卡住（refreshing 一直是 true）。現在時間到就中止並說明原因。
+ */
+let API_TIMEOUT_MS = 25000;        // let：測試可以調短
+let lastTimeoutAt = 0;             // 最近一次請求逾時的時間（refreshAll 用來判斷這次有沒有真的更新到）
+function timeoutFor(endpoint) {
+    if (String(endpoint).startsWith('/plate/scan')) return 90000;       // 上傳照片＋辨識
+    if (String(endpoint).startsWith('/admin/sync')) return 180000;      // 名冊、菜單同步要數十秒
+    return API_TIMEOUT_MS;
+}
+async function fetchWithTimeout(url, options = {}, ms = API_TIMEOUT_MS) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    try {
+        return await fetch(url, { ...options, signal: ctrl.signal });
+    } catch (error) {
+        if (error.name === 'AbortError') {
+            lastTimeoutAt = Date.now();
+            throw new Error('伺服器沒有回應（可能正在喚醒或網路不穩），請稍後再按 ⟳ 重試');
+        }
+        throw error;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function apiRequest(endpoint, method = 'GET', body = null) {
   const token = getValidIdToken();
   
@@ -672,7 +706,7 @@ async function apiRequest(endpoint, method = 'GET', body = null) {
     options.body = JSON.stringify(body);
   }
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, options);
+  const response = await fetchWithTimeout(`${API_BASE_URL}${endpoint}`, options, timeoutFor(endpoint));
   
   // 解析回應，後端會在 body 中回傳 success/message
   const data = await response.json().catch(() => ({ 
@@ -2250,7 +2284,17 @@ function openLottery(){
     if (effectsDiv) effectsDiv.innerHTML = "";
 }
 
+/** 抽獎特效：清掉畫面上的特效並取消還沒到的清除計時。 */
+let lotteryFxTimer = null;
+function clearLotteryEffects() {
+    clearTimeout(lotteryFxTimer);
+    lotteryFxTimer = null;
+    const fx = document.getElementById('lotteryEffects');
+    if (fx) fx.innerHTML = '';
+}
+
 function closeLottery(){
+    clearLotteryEffects();
     document.getElementById("lotteryModal").style.display = "none";
     const effectsDiv = document.getElementById("lotteryEffects");
     if (effectsDiv) effectsDiv.innerHTML = "";
@@ -2268,7 +2312,7 @@ async function spinLottery(){
     const resultDiv = document.getElementById("lotteryResult");
     const effectsDiv = document.getElementById("lotteryEffects");
     resultDiv.innerHTML = "<div class='spinning'>🎰 抽獎中...</div>";
-    if (effectsDiv) effectsDiv.innerHTML = "";
+    clearLotteryEffects();
 
     try {
         const data = await apiRequest('/lottery/spin', 'POST', { requestId: requestIdFor('spin', 'spin') });
@@ -2281,56 +2325,27 @@ async function spinLottery(){
             return;
         }
 
-        const prizeType = data.prize.type;
-        const prize = data.prize.name;
-        const prizeValue = data.prize.value;
-
-        const typeLabel = prizeType === 'grand' ? '大獎' : prizeType === 'rare' ? '稀有獎' : '小獎';
-
-        if (effectsDiv) effectsDiv.innerHTML = "";
-
-        if (prizeType === 'small') {
-            resultDiv.innerHTML = `
-                <div class="prize-result" style="position: relative; padding-top: 60px;">
-                    <div class="lottery-congrats" style="top: 0; color: #ff6b00;">🎉 恭喜中獎</div>
-                    <div class="prize-name" style="margin-top: 20px;">${prize}</div>
-                    <div class="prize-type">${typeLabel}</div>
-                    <div class="prize-value">價值：${prizeValue} ESG</div>
-                    <div class="prize-balance">ESG 餘額：${data.remainingCoin}</div>
-                </div>
-            `;
-        } else if (prizeType === 'rare') {
-            if (effectsDiv) {
-                effectsDiv.innerHTML = `
-                    <div class="meteor" style="top: 0; right: 0; animation: meteorFall 1.2s ease-in forwards;"></div>
-                    <div class="impact" style="bottom: 30px; right: 40px; animation-delay: 1.1s;"></div>
-                `;
-            }
-            resultDiv.innerHTML = `
-                <div class="prize-result">
-                    <div class="prize-name">${prize}</div>
-                    <div class="prize-type">${typeLabel}！</div>
-                    <div class="prize-value">價值：${prizeValue} ESG</div>
-                    <div class="prize-balance">ESG 餘額：${data.remainingCoin}</div>
-                </div>
-            `;
-        } else if (prizeType === 'grand') {
-            if (effectsDiv) {
-                effectsDiv.innerHTML = `
-                    <div class="light-pillar" style="height: 0;"></div>
-                    <div class="impact" style="top: 80%; left: 50%; transform: translateX(-50%); width: 120px; height: 120px; background: radial-gradient(circle, rgba(0,170,255,0.8) 0%, transparent 70%); animation: impactFlash 1.5s ease-out forwards;"></div>
-                `;
-            }
-            resultDiv.innerHTML = `
-                <div class="prize-result">
-                    <div class="prize-name" style="font-size: 26px; color: #00aaff; text-shadow: 0 0 20px #00aaff;">${prize}</div>
-                    <div class="prize-type" style="font-size: 20px;">✨ ${typeLabel} ✨</div>
-                    <div class="prize-value">價值：${prizeValue} ESG</div>
-                    <div class="prize-balance">ESG 餘額：${data.remainingCoin}</div>
-                </div>
-            `;
-            loadLotteryAnnouncement();
+        // 位置、顏色、動畫都寫在 style.css 的 class 裡：伺服器的 CSP 會擋掉 style="…" 屬性，
+        // 以前寫在屬性裡的定位全部失效，「恭喜中獎」疊在獎品名稱上、流星卡在角落、光柱一直閃
+        const prizeType = ['grand', 'rare', 'small'].includes(data.prize.type) ? data.prize.type : 'small';
+        const typeLabel = data.prize.typeLabel || ({ grand: '大獎', rare: '稀有獎', small: '小獎' })[prizeType];
+        const congrats = prizeType === 'grand' ? '✨ 恭喜抽中大獎 ✨' : '🎉 恭喜中獎';
+        if (effectsDiv) {
+            effectsDiv.innerHTML = prizeType === 'grand'
+                ? '<div class="light-pillar"></div><div class="impact grand-hit"></div>'
+                : prizeType === 'rare' ? '<div class="meteor fly"></div><div class="impact rare-hit"></div>' : '';
+            // 特效只播一次：播完就整個清掉，不留在畫面上擋住結果或按鈕
+            lotteryFxTimer = setTimeout(clearLotteryEffects, prizeType === 'grand' ? 4200 : 2600);
         }
+        resultDiv.innerHTML = `
+            <div class="prize-result ${prizeType}">
+                <div class="lottery-congrats">${congrats}</div>
+                <div class="prize-name">${escapeText(data.prize.name)}</div>
+                <div class="prize-type">${escapeText(typeLabel)}</div>
+                <div class="prize-balance">ESG 餘額：${Number(data.remainingCoin) || 0}</div>
+                <p class="prize-claim">獎品請找老師或管理員領取，可以在「我的獎品」看狀態。</p>
+            </div>`;
+        if (prizeType === 'grand') loadLotteryAnnouncement();
 
         // 同步 ESG 餘額（僅扣除抽獎成本，不返還獎品價值）
         esgCoin = data.remainingCoin;
