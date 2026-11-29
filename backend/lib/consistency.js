@@ -15,6 +15,7 @@ const { COL, ROLES, COIN_HOLDER_ROLES } = require('../config/schema');
 const { classLabel, canonicalClassName, commitInChunks, syncClassCopies } = require('./roster');
 const { ledgerEntry } = require('./coins');
 const { today } = require('./dates');
+const credentials = require('./credentials');
 
 const serverTime = () => admin.firestore.FieldValue.serverTimestamp();
 const del = () => admin.firestore.FieldValue.delete();
@@ -37,8 +38,8 @@ async function loadAll() {
 const who = (u) => `${u.displayName || u.id}${u.account ? `（${u.account}）` : ''}`;
 
 /**
- * 每一類檢查：find 回傳 [{ text, fix?: { ref, data } | { ref, delete:true } }]。
- * 有 fix 的才會被「修正」動到。
+ * 每一類檢查：find 回傳 [{ text, fix?: { ref, data } | { ref, delete:true } | [{ ref, data }, …] }]。
+ * 有 fix 的才會被「修正」動到；一項要改兩份文件（例如帳號與它的登入索引）時 fix 給陣列。
  */
 const CHECKS = [
   {
@@ -146,12 +147,35 @@ const CHECKS = [
   {
     type: 'account_index',
     label: '帳號登入索引不一致',
-    why: '登入與「帳號不可重複」都靠這張索引；少了一筆就登不進去，多了一筆就讓那個帳號名稱永遠不能再用。',
+    why: '登入只查這張索引，「帳號不可重複」也靠它；少了一筆就登不進去，多了一筆就讓那個帳號名稱永遠不能再用。'
+      + '舊版用 Email 註冊或建立的帳號沒有「帳號」欄位，也沒有索引，現在一律登不進來：修正會把帳號設成他的 Email 並補上索引。',
     find: ({ users, index }) => {
       const out = [];
       const byKey = new Map(index.map((i) => [i.id, i]));
+      // 已經有人用掉的帳號名稱（有 account 欄位的人），舊帳號的 Email 不能跟它們撞
+      const taken = new Map([...users.values()].filter((x) => x.account).map((x) => [String(x.account).toLowerCase(), x.id]));
       for (const u of users.values()) {
-        if (!u.account) continue;
+        if (!u.account) {
+          // 舊帳號：只有 email。登入以前會退回去查 email 欄位，現在只查索引，所以進不來
+          if (!u.email) continue;
+          const key = String(u.email).trim().toLowerCase();
+          const i = byKey.get(key);
+          const label = `${who(u)}：舊版用 Email 建立、沒有帳號欄位（登不進來）`;
+          if (credentials.checkAccount(u.email)) {
+            out.push({ text: `${label}，而且 Email「${u.email}」不能當帳號，請到帳號編輯手動處理` });
+          } else if ((i && i.userId !== u.id && users.has(i.userId)) || (taken.has(key) && taken.get(key) !== u.id)) {
+            const owner = users.get(taken.get(key) || i.userId);
+            out.push({ text: `${label}，Email「${u.email}」已經是 ${owner ? who(owner) : '別人'} 的帳號，請手動處理` });
+          } else {
+            taken.set(key, u.id);         // 兩個舊帳號同一個 Email：先到的修，後面的列出來
+            const fixes = [{ ref: u.ref, data: { account: String(u.email).trim() } }];
+            if (!i || i.userId !== u.id) {
+              fixes.push({ ref: db.collection(COL.accountIndex).doc(key), data: { userId: u.id, role: u.role, createdAt: serverTime() } });
+            }
+            out.push({ text: `${label} → 帳號設成「${String(u.email).trim()}」並補上登入索引`, fix: fixes });
+          }
+          continue;
+        }
         const key = String(u.account).toLowerCase();
         const i = byKey.get(key);
         if (!i) {
@@ -247,8 +271,8 @@ async function fix(type) {
   const check = CHECKS.find((c) => c.type === type);
   if (!check) throw Object.assign(new Error(`未知的檢查項目 ${type}`), { status: 400 });
   const items = check.find(await loadAll()).filter((i) => i.fix);
-  const deletes = items.filter((i) => i.fix.delete);
-  const sets = items.filter((i) => !i.fix.delete).map((i) => i.fix);
+  const deletes = items.filter((i) => !Array.isArray(i.fix) && i.fix.delete);
+  const sets = items.filter((i) => Array.isArray(i.fix) || !i.fix.delete).flatMap((i) => (Array.isArray(i.fix) ? i.fix : [i.fix]));
   for (let i = 0; i < deletes.length; i += 450) {
     const batch = db.batch();
     deletes.slice(i, i + 450).forEach((d) => batch.delete(d.fix.ref));
