@@ -40,6 +40,9 @@ npm run dev
 
 然後在瀏覽器中訪問 `http://localhost:3000`
 
+正式環境的第一位管理員用指令建立（在 `backend` 資料夾執行 `npm run create-admin`），
+之後的帳號都在管理員專區新增。詳見 [DEPLOYMENT.md](DEPLOYMENT.md#-建立第一位管理員)。
+
 ### 4. 部署
 
 請參考 [DEPLOYMENT.md](DEPLOYMENT.md) 了解部署方式：

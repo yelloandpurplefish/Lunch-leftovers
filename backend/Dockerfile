@@ -16,8 +16,9 @@ RUN cd backend && npm ci --omit=dev
 # 後端
 COPY backend ./backend
 
-# 前端（server.js 會從上一層服務這些檔案）
-COPY index.html app.js firebase-config.js style.css ./
+# 前端（server.js 會從上一層服務這些檔案）。index.html 載入的每個檔案都要列在這裡：
+# 以前漏了 admin.js，容器裡的管理員專區（班級、帳號、資料檢查）整塊不能用。
+COPY index.html app.js admin.js firebase-config.js style.css ./
 
 # 不用 root 跑。node 映像自帶 node 使用者。
 USER node

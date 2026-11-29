@@ -884,7 +884,7 @@ async function saveUserBasics() {
 function passwordStatus(p) {
     if (!p) return '';
     if (!p.set) return '⚠️ 這個帳號沒有密碼，登不進來。學生可以在試算表填密碼後同步，或直接在這裡設定。';
-    const by = { sheet: '試算表名冊同步', admin: '管理員' }[p.by] || '建立帳號時';
+    const by = { sheet: '試算表名冊同步', admin: '管理員', console: '伺服器上的建立管理員指令' }[p.by] || '建立帳號時';
     return `密碼由${by}設定${p.at ? '（' + new Date(p.at).toLocaleString('zh-TW') + '）' : ''}。`
         + '重設後，這個帳號在所有裝置上的登入都會登出。'
         + (p.by === 'sheet' ? '試算表上的密碼格沒改的話，下次同步不會蓋掉這裡設的密碼。' : '');

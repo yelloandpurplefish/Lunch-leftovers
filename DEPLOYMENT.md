@@ -109,8 +109,8 @@ RUN cd backend && npm install --production
 # 複製後端代碼
 COPY backend/ ./backend/
 
-# 複製前端文件
-COPY index.html firebase-config.js app.js style.css ./
+# 複製前端文件（index.html 載入的每個檔案都要有，少了 admin.js 管理員專區會不能用）
+COPY index.html firebase-config.js app.js admin.js style.css ./
 
 # 暴露端口
 EXPOSE 3000
@@ -129,6 +129,27 @@ docker run -p 3000:3000 \
   food-guardian
 ```
 
+## 👤 建立第一位管理員
+
+學生從名冊同步、家長自己註冊，老師、技術員、管理員只能由管理員在面板新增，
+所以正式環境的第一位管理員要在伺服器上用指令建立：
+
+```bash
+cd backend
+npm run create-admin
+```
+
+- 依序輸入帳號、姓名、密碼（打兩次）。密碼輸入時畫面不顯示，也不接受寫在指令參數上。
+- 會先印出要寫到哪個資料庫（模擬器或正式專案），輸入 `yes` 才建立。
+- 已經有管理員時會拒絕，請改到管理員專區「帳號」→「＋ 新增帳號」。
+  所有管理員都登不進去時，才用 `npm run create-admin -- --force` 再建一位。
+- Docker：`docker compose exec api npm run create-admin`（映像要用新版重建過才有這支指令）。
+- Render：在服務的 Shell 裡執行 `cd backend && npm run create-admin`。
+- Windows 的 Git Bash 沒辦法隱藏輸入，請在 PowerShell 或 cmd 執行。
+
+如果資料庫裡有開發用的測試管理員（`dev@…`、`qa@…`，共用一組密碼），指令會列出來；
+建好正式管理員後，請登入把它們停用或刪除。
+
 ## 🔧 部署前檢查清單
 
 ### 1. Firebase 配置
@@ -140,6 +161,7 @@ docker run -p 3000:3000 \
 
 ### 2. 後端配置
 - [ ] 已設置 `backend/.env` 環境變數
+- [ ] 已用 `npm run create-admin` 建立第一位管理員，並停用測試帳號
 - [ ] 已安裝後端依賴 (`npm install`)
 - [ ] Service Account Key 安全存放
 
