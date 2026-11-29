@@ -1,5 +1,6 @@
 const { db, admin } = require('../config/firebase');
 const { spendUser } = require('../lib/coins');
+const { maskName } = require('../lib/roster');
 
 /** 每抽一次的 ESG 幣。前端的「需要 40 ESG 幣」說明與這裡一致。 */
 const LOTTERY_COST = 40;
@@ -141,7 +142,8 @@ const getLotteryHistory = async (req, res) => {
   }
 };
 
-// 獲取最新大獎公告
+// 獲取最新大獎公告。所有登入的人都看得到，跟英雄榜一樣把名字中間遮掉；得獎的本人看全名。
+// 存的是全名（舊的公告也是），遮罩在讀的時候做，所以舊公告一樣會遮。
 const getLatestGrandPrize = async (req, res) => {
   try {
     const doc = await db.collection('lottery_announcements').doc('latest').get();
@@ -154,10 +156,12 @@ const getLatestGrandPrize = async (req, res) => {
     }
 
     const data = doc.data();
+    const mine = Boolean(data.userId) && data.userId === req.user.uid;
     res.status(200).json({
       success: true,
       announcement: {
-        displayName: data.displayName,
+        displayName: !data.displayName ? '匿名使用者' : mine ? data.displayName : maskName(data.displayName),
+        mine,
         prizeName: data.prizeName,
         createdAt: data.createdAt ? data.createdAt.toDate().toISOString() : null
       }

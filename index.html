@@ -135,7 +135,7 @@
 
     <button data-action="scrollToSection" data-arg="teacher" data-roles="teacher">📋<br>本班</button>
 
-    <button data-action="scrollToSection" data-arg="ranking" data-roles="student,teacher,admin">🏆<br>排行</button>
+    <button data-action="scrollToSection" data-arg="ranking" data-also="classRanking" data-roles="student,teacher,admin">🏆<br>排行</button>
 
     <button data-action="scrollToSection" data-arg="shop" data-roles="student">🎁<br>兌換</button>
 
@@ -154,11 +154,21 @@
 
 <section id="home" class="page hidden">
 
-    <!-- ESG 幣餘額：和其他卡片同寬的一條（只有學生有幣） -->
+    <!-- ESG 幣餘額與排名：和其他卡片同寬的一條（只有學生有幣）。
+         排名跟英雄榜同一個算法：本週全校獲得的幣，分母是全校在籍學生數。 -->
     <div class="balance-strip hidden" id="balanceStrip">
-        <span class="balance-label">我的 ESG 幣</span>
-        <span class="balance-value" id="esgcoin">0</span>
-        <span class="field-hint">拍餐盤的結果與家長簽到都會發 ESG 幣，可以拿去兌換或抽獎。</span>
+        <div class="balance-row">
+            <div class="balance-item">
+                <span class="balance-label">我的 ESG 幣</span>
+                <span class="balance-value" id="esgcoin">0</span>
+            </div>
+            <div class="balance-item">
+                <span class="balance-label">我的排名</span>
+                <span class="balance-value rank" id="myRank" title="本週全校">—</span>
+            </div>
+        </div>
+        <span class="field-hint">拍餐盤的結果與家長簽到都會發 ESG 幣，可以拿去兌換或抽獎。
+            排名是本週全校獲得的幣（花掉不會掉名次）。</span>
     </div>
 
     <div class="menu">
@@ -266,6 +276,43 @@
 
 </section>
 
+<section id="classRanking" class="page ranking hidden">
+
+    <h2>🏫 班際排行榜</h2>
+
+    <p class="field-hint">
+        全班同學這段期間獲得的 ESG 幣加總，範圍是全校（花掉不會掉名次）。
+    </p>
+
+    <div class="hero-controls">
+        <label>期間
+            <select id="classPeriod" data-action="loadClassBoard">
+                <option value="week">本週</option>
+                <option value="month">本月</option>
+                <option value="term">本學期</option>
+            </select>
+        </label>
+    </div>
+
+    <div id="classMine" class="hero-mine"></div>
+
+    <div class="table-scroll">
+    <table class="hero-table class-table">
+        <thead>
+            <tr>
+                <th>名次</th>
+                <th>班級</th>
+                <th class="num">ESG幣</th>
+            </tr>
+        </thead>
+        <tbody id="classBoardList">
+            <tr><td colspan="3">載入中...</td></tr>
+        </tbody>
+    </table>
+    </div>
+
+</section>
+
 <section id="trend" class="page food-chart hidden">
 
     <h2>📊 剩餘量變化</h2>
@@ -278,9 +325,30 @@
         <button data-action="loadTrend" data-scope="school" data-range="week" class="secondary-btn">全校·近7天</button>
     </div>
 
+    <!-- 今日剩餘量：人均比上一次少就綠、多就紅（只算已完成紀錄的班） -->
+    <div id="trendToday" class="trend-today"></div>
+
     <div id="trendChart">載入中...</div>
 
     <div id="trendStats" class="field-hint"></div>
+
+</section>
+
+<section id="cleanRate" class="page food-chart hidden">
+
+    <h2>🍽 光盤率變化</h2>
+
+    <p class="field-hint">光盤率＝餐盤剩 0–3% 的人數 ÷ 全班人數。全校平均是各班光盤率的平均；
+        沒有人拍餐盤的日子不畫點。</p>
+
+    <div class="trend-tabs">
+        <button data-action="loadCleanRate" data-range="week" class="secondary-btn">近7天</button>
+        <button data-action="loadCleanRate" data-range="month" class="secondary-btn">近30天</button>
+    </div>
+
+    <div id="cleanChart">載入中...</div>
+
+    <div id="cleanStats" class="field-hint"></div>
 
 </section>
 

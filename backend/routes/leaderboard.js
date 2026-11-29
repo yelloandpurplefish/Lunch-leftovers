@@ -1,9 +1,10 @@
-/** 個人 ESG 幣排行榜。 */
+/** 個人 ESG 幣排行榜與班際排行。 */
 const express = require('express');
 const router = express.Router();
-const { getLeaderboard } = require('../controllers/leaderboardController');
+const { getLeaderboard, getClassBoard } = require('../controllers/leaderboardController');
 const { authenticate } = require('../middleware/auth');
 
 router.get('/', authenticate, getLeaderboard);
+router.get('/classes', authenticate, getClassBoard);
 
 module.exports = router;

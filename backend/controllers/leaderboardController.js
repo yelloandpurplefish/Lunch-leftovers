@@ -2,10 +2,16 @@
  * 個人 ESG 幣排行榜（英雄榜）。
  *
  *  GET /api/leaderboard?period=week|month|term&within=school|class&limit=
+ *  GET /api/leaderboard/classes?period=week|month|term   班際排行（全校）
  *
  * 排的是週期內**獲得**的 ESG（只算正向增減）：把幣花掉不該掉名次。
  * 同一列附上各來源（拍餐盤、家長簽到、管理員調整）的拆解。
  * 姓名中間遮掉（王○明）：全校登入的人都看得到這張榜，包括家長與技術員；只有自己那一列看全名。
+ *
+ * population 是範圍內在籍學生總數（首頁「我的排名 名次/總人數」的分母），
+ * total 是這段期間有拿到幣、真的上榜的人數。
+ *
+ * 班際排行：全班同學這段期間獲得的 ESG 加總，跟個人榜同一個算法；學生算在他**現在**的班。
  *
  * 用 coin_transactions 依日期區間查（索引 ownerType, coin, date），
  * 不把 users 全表撈回 Node 端排序。
@@ -52,6 +58,39 @@ async function loadUsers(ids) {
   return users;
 }
 
+/**
+ * 登入後英雄榜、首頁的排名、班際榜會同時打進來，查的是同一段期間：
+ * 正在查的就共用同一次結果，查完立刻丟掉（不是快取，不會讀到舊資料）。
+ */
+const inflight = new Map();
+function earnersSince(since) {
+  if (!inflight.has(since)) {
+    const job = (async () => {
+      const agg = await earnedSince(since);
+      const users = await loadUsers([...agg.keys()]);
+      return { agg, users };
+    })().finally(() => inflight.delete(since));
+    inflight.set(since, job);
+  }
+  return inflight.get(since);
+}
+
+/** 範圍內的在籍學生人數（用 count，不把帳號撈回來）。停用的帳號 isActive 一定是 false。 */
+async function countStudents({ within, classId, schoolId }) {
+  let q = db.collection(COL.users).where('role', 'in', COIN_HOLDER_ROLES);
+  if (within === 'class') {
+    if (!classId) return 0;
+    q = q.where('classId', '==', classId);
+  } else if (schoolId) {
+    q = q.where('schoolId', '==', schoolId);
+  }
+  const [all, off] = await Promise.all([
+    q.count().get(),
+    q.where('isActive', '==', false).count().get(),
+  ]);
+  return Math.max(0, all.data().count - off.data().count);
+}
+
 function inScope(u, { within, classId, schoolId }) {
   if (!u || u.isActive === false) return false;
   if (!COIN_HOLDER_ROLES.includes(u.role)) return false;        // 只有學生入榜
@@ -66,10 +105,13 @@ const getLeaderboard = async (req, res) => {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
     const since = daysAgo(PERIOD_DAYS[period] - 1);
 
-    const agg = await earnedSince(since);
-    const ids = [...agg.keys()];
-    const users = await loadUsers(ids);
     const scope = { within, classId: req.user.classId, schoolId: req.user.schoolId };
+    // 總人數只是首頁排名的分母：數不出來（例如正式庫的索引還在建）就退回上榜人數，榜單照常出來
+    const [{ agg, users }, population] = await Promise.all([
+      earnersSince(since),
+      countStudents(scope).catch((err) => { console.error('計算在籍學生數失敗:', err.message); return 0; }),
+    ]);
+    const ids = [...agg.keys()];
 
     const rows = ids
       .map((id) => ({ id, a: agg.get(id), u: users.get(id) }))
@@ -95,6 +137,7 @@ const getLeaderboard = async (req, res) => {
       within,
       since,
       total: rows.length,
+      population: Math.max(population, rows.length),
       rows: rows.slice(0, limit),
       me: rows.find((r) => r.me) || null,
       sources: COIN_SOURCES,
@@ -105,4 +148,52 @@ const getLeaderboard = async (req, res) => {
   }
 };
 
-module.exports = { getLeaderboard };
+/** GET /api/leaderboard/classes?period= — 班際排行：全班同學獲得的 ESG 加總，範圍全校。 */
+const getClassBoard = async (req, res) => {
+  try {
+    const period = PERIOD_DAYS[req.query.period] ? req.query.period : 'week';
+    const since = daysAgo(PERIOD_DAYS[period] - 1);
+    const schoolId = req.user.schoolId || null;
+
+    const [{ agg, users }, classSnap] = await Promise.all([
+      earnersSince(since),
+      db.collection(COL.classes).get(),
+    ]);
+    const classes = classSnap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((c) => !schoolId || (c.schoolId || null) === schoolId);
+
+    // 算在學生現在的班；哪些班屬於這所學校以班級本身為準
+    const totals = new Map(classes.map((c) => [c.id, 0]));
+    agg.forEach((a, uid) => {
+      const u = users.get(uid);
+      if (!u || u.isActive === false || !COIN_HOLDER_ROLES.includes(u.role) || !totals.has(u.classId)) return;
+      totals.set(u.classId, totals.get(u.classId) + a.ESG);
+    });
+
+    const rows = classes
+      .map((c) => ({
+        classId: c.id,
+        classLabel: classLabel(c.grade, c.name) || c.id,
+        ESG: Math.round(totals.get(c.id)),
+        mine: Boolean(req.user.classId) && c.id === req.user.classId,
+      }))
+      .sort((a, b) => b.ESG - a.ESG || a.classLabel.localeCompare(b.classLabel, 'zh-Hant', { numeric: true }));
+    // 同分同名次（1、2、2、4）：沒拿到幣的班一起排在最後，不該分出先後
+    rows.forEach((r, i) => { r.rank = i > 0 && r.ESG === rows[i - 1].ESG ? rows[i - 1].rank : i + 1; });
+
+    return res.status(200).json({
+      success: true,
+      period,
+      since,
+      total: rows.length,
+      rows,
+      mine: rows.find((r) => r.mine) || null,
+    });
+  } catch (error) {
+    console.error('取得班際排行失敗:', error);
+    return bad(res, 500, error.message || '取得班際排行失敗');
+  }
+};
+
+module.exports = { getLeaderboard, getClassBoard };

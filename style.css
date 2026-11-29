@@ -3609,14 +3609,79 @@ html{
     scroll-padding-bottom:calc(var(--nav-h) + 24px + env(safe-area-inset-bottom));
 }
 
-/* ESG 幣：一欄就好（名稱、數字、說明由上往下） */
+/* ESG 幣與排名：「我的 ESG 幣」大字、右邊數量，再右邊「我的排名 名次/總人數」；說明在下面 */
 .balance-strip{
     flex-direction:column;
-    align-items:flex-start;
+    align-items:stretch;
     justify-content:flex-start;
-    gap:2px;
+    gap:6px;
 }
-.balance-strip .balance-value{ font-size:36px; margin:2px 0 4px; }
+.balance-row{
+    display:flex;
+    flex-wrap:wrap;
+    align-items:baseline;
+    gap:8px 36px;
+}
+.balance-item{ display:flex; align-items:baseline; gap:12px; min-width:0; }
+.balance-strip .balance-label{ font-size:22px; line-height:1.2; }
+.balance-strip .balance-value{ font-size:36px; margin:0; }
+.balance-value.rank{ color:var(--brand); }
+.balance-value.rank small{ font-size:20px; color:var(--muted); margin-left:2px; }
+@media (max-width:600px){
+    .balance-row{ gap:6px 22px; }
+    .balance-strip .balance-label{ font-size:18px; }
+    .balance-strip .balance-value{ font-size:30px; }
+    .balance-value.rank small{ font-size:17px; }
+}
+
+/* 今日剩餘量：比上一次少（或持平）綠框、比較多紅框；沒得比就不上色 */
+.trend-today{
+    margin:0 0 14px;
+    padding:12px 16px;
+    border:2px solid var(--line);
+    border-radius:var(--radius-sm);
+    background:var(--soft);
+}
+.trend-today:empty{ display:none; }
+.trend-today.good{ border-color:#43a047; background:#edf7ee; }
+.trend-today.bad{ border-color:#e53935; background:#fdeeee; }
+.tt-head{ font-size:14px; font-weight:bold; color:var(--muted); }
+.tt-main{ display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; margin:4px 0 2px; }
+.tt-label{ font-size:15px; font-weight:bold; color:var(--ink); }
+.tt-value{ font-size:32px; font-weight:bold; color:var(--ink); line-height:1.1; }
+.tt-value small{ font-size:16px; color:var(--muted); }
+.tt-change{ font-size:18px; font-weight:bold; padding:1px 10px; border-radius:999px; background:#fff; }
+.tt-change.up{ color:#c62828; }
+.tt-change.down{ color:#2e7d32; }
+.tt-sub, .tt-empty{ margin:0; font-size:13px; color:var(--muted); }
+.tt-empty{ margin-top:4px; font-size:14px; }
+
+/* 光盤率變化：本班實線（品牌綠）、全校平均虛線（藍），字跟著 SVG 1:1 不縮放 */
+.cr-legend{ display:flex; flex-wrap:wrap; gap:6px 18px; margin:0 0 6px; font-size:13px; color:var(--muted); }
+.cr-key::before{
+    content:"";
+    display:inline-block;
+    width:20px;
+    margin-right:6px;
+    vertical-align:middle;
+    border-top:3px solid var(--brand);
+}
+.cr-key.school::before{ border-top:3px dashed #1e88e5; }
+.cr-wrap{ padding:6px 4px; background:#f7fbf7; border-radius:12px; overflow:hidden; }
+.cr-svg{ display:block; max-width:100%; height:auto; margin:0 auto; }
+.cr-grid{ stroke:#dfe9e1; stroke-width:1; }
+.cr-ylab, .cr-xlab{ font-size:11px; fill:#6b7a72; }
+.cr-line{ fill:none; stroke-linejoin:round; stroke-linecap:round; }
+.cr-line.class{ stroke:var(--brand); stroke-width:2.5; }
+.cr-line.school{ stroke:#1e88e5; stroke-width:2; stroke-dasharray:6 5; }
+.cr-dot.class{ fill:var(--brand); }
+.cr-dot.school{ fill:#fff; stroke:#1e88e5; stroke-width:2; }
+.cr-val{ font-size:11px; font-weight:bold; fill:var(--brand); }
+
+/* 班際排行：ESG 欄靠右對齊，數字好比大小 */
+.class-table{ min-width:0; }
+.class-table th, .class-table td{ text-align:left; }
+.class-table th.num, .class-table td.num{ text-align:right; font-variant-numeric:tabular-nums; }
 
 /* 底部導覽：標出目前看到的區塊 */
 .bottom-nav button.active{
@@ -3624,6 +3689,37 @@ html{
     background:var(--brand-soft);
     font-weight:bold;
 }
+
+/* 大獎公告：貼在頂端列下方（top 由 placeAnnouncement 算），層級比頂端列低，
+   不再蓋住登出與重新整理；右邊有關閉鈕 */
+#globalAnnouncement.global-announcement{
+    z-index:850;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    gap:10px;
+    padding:10px 44px 10px 16px;
+    font-size:15px;
+}
+#globalAnnouncement.hidden{ display:none; }
+.ann-close{
+    position:absolute;
+    right:8px;
+    top:50%;
+    transform:translateY(-50%);
+    width:32px;
+    height:32px;
+    margin:0;
+    padding:0;
+    border:0;
+    border-radius:50%;
+    background:rgba(255,255,255,.18);
+    color:#fff;
+    font-size:20px;
+    line-height:32px;
+    cursor:pointer;
+}
+.ann-close:hover{ background:rgba(255,255,255,.32); }
 
 /* 提示可以換行（稱重的警告、完成紀錄的彙總） */
 .toast{ white-space:pre-line; text-align:left; }

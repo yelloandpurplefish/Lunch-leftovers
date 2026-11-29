@@ -195,13 +195,19 @@ function logout(message) {
 function clearUserContent() {
     const ids = ['plateResult', 'plateRecent', 'plateTiers', 'classPlateList', 'classPlateSummary',
         'childStatus', 'weighQueue', 'recordStatus', 'recordSummary', 'supportDishList', 'supportMeta',
-        'heroBoardList', 'heroMine', 'trendChart', 'trendStats', 'shopList', 'menuToday', 'intakePanel',
+        'heroBoardList', 'heroMine', 'classBoardList', 'classMine', 'trendToday', 'trendChart', 'trendStats',
+        'cleanChart', 'cleanStats', 'shopList', 'menuToday', 'intakePanel',
         'surveyDisplay', 'parentSignInResult', 'techDeviceList', 'techHealth', 'lastRefreshed'];
     ids.forEach((id) => {
         const el = document.getElementById(id);
         if (el) el.innerHTML = '';
     });
     ['esgcoin'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = '0'; });
+    const rank = document.getElementById('myRank');
+    if (rank) { rank.textContent = '—'; rank.title = '本週全校'; }
+    const tt = document.getElementById('trendToday');
+    if (tt) tt.className = 'trend-today';
+    lastCleanData = null;
     ['loginPassword', 'registerPassword', 'registerConfirmPassword', 'parentStudentPassword',
         'parentComment', 'surveyReason'].forEach((id) => {
         const el = document.getElementById(id);
@@ -209,6 +215,7 @@ function clearUserContent() {
     });
     const banner = document.getElementById('globalAnnouncement');
     if (banner) banner.classList.add('hidden');
+    dismissedAnnouncement = null;         // 下一個登入的人還是要看得到公告
     const signIn = document.getElementById('parentSignInBtn');
     if (signIn) { signIn.disabled = false; signIn.textContent = '今日簽到（孩子 +1 ESG）'; }
 }
@@ -702,12 +709,74 @@ async function loadHeroBoard() {
 
         if (mineBox) {
             mineBox.innerHTML = data.me
-                ? `<p>你目前第 <strong>${data.me.rank}</strong> 名／共 ${data.total} 人　·　`
+                ? `<p>你目前第 <strong>${data.me.rank}</strong> 名／共 ${data.population || data.total} 人　·　`
                   + `這段期間獲得 ESG ${data.me.ESG}</p>`
                 : '<p class="field-hint">你這段期間還沒有獲得幣，先把自己那份吃完吧。</p>';
         }
     } catch (error) {
         tbody.innerHTML = '<tr><td colspan="4">載入失敗</td></tr>';
+    }
+}
+
+/**
+ * 首頁「我的排名 名次/總人數」：固定看本週、全校，跟英雄榜同一個算法（獲得的幣，花掉不掉名次）。
+ * 總人數是全校在籍學生；這週還沒拿到幣的人不在榜上，名次顯示「—」。
+ */
+async function loadMyRank() {
+    const el = document.getElementById('myRank');
+    if (!el || !currentUser || currentUser.role !== 'student') return;
+    try {
+        const data = await apiRequest('/leaderboard?period=week&within=school&limit=1', 'GET');
+        if (!data.success) { el.textContent = '—'; return; }
+        const total = data.population || data.total || 0;
+        el.innerHTML = `${data.me ? data.me.rank : '—'}<small>/${total}</small>`;
+        el.title = data.me
+            ? `本週全校第 ${data.me.rank} 名，全校共 ${total} 人`
+            : `本週還沒有獲得幣，全校共 ${total} 人`;
+    } catch (error) {
+        el.textContent = '—';
+    }
+}
+
+// ============================================================
+// 班際排行榜（全校）
+// ============================================================
+//
+// 全班同學這段期間獲得的 ESG 加總，跟個人英雄榜同一個算法。同分的班同名次。
+
+async function loadClassBoard() {
+    const tbody = document.getElementById('classBoardList');
+    if (!tbody) return;
+    const period = (document.getElementById('classPeriod') || {}).value || 'week';
+    const mineBox = document.getElementById('classMine');
+    try {
+        const data = await apiRequest(`/leaderboard/classes?period=${period}`, 'GET');
+        if (!data.success) {
+            tbody.innerHTML = '<tr><td colspan="3">載入失敗</td></tr>';
+            return;
+        }
+        if (!data.rows.length) {
+            tbody.innerHTML = '<tr><td colspan="3">還沒有任何班級</td></tr>';
+            if (mineBox) mineBox.innerHTML = '';
+            return;
+        }
+        const medal = (r) => (r.ESG <= 0 ? r.rank : r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : r.rank);
+        tbody.innerHTML = data.rows.map((r) => `
+            <tr class="${r.mine ? 'my-rank-row' : ''}">
+                <td>${medal(r)}</td>
+                <td>${escapeText(r.classLabel)}${r.mine ? '<small>　本班</small>' : ''}</td>
+                <td class="num">${r.ESG}</td>
+            </tr>
+        `).join('');
+        if (mineBox) {
+            mineBox.innerHTML = data.mine
+                ? `<p>本班目前第 <strong>${data.mine.rank}</strong> 名／共 ${data.total} 班　·　`
+                  + `全班這段期間獲得 ESG ${data.mine.ESG}</p>`
+                : '';
+            mineBox.classList.toggle('hidden', !data.mine);
+        }
+    } catch (error) {
+        tbody.innerHTML = '<tr><td colspan="3">載入失敗</td></tr>';
     }
 }
 
@@ -1700,10 +1769,13 @@ function updateActiveNav() {
     let active = null;
     nav.querySelectorAll('button[data-arg]').forEach((btn) => {
         if (btn.classList.contains('hidden')) return;
-        const el = document.getElementById(btn.dataset.arg);
-        if (!el || el.closest('.hidden')) return;
-        const r = el.getBoundingClientRect();
-        if (r.top <= line && r.bottom > line) active = btn;
+        // data-also：同一顆按鈕也代表緊接在後的區塊（「排行」＝個人＋班際）
+        [btn.dataset.arg].concat((btn.dataset.also || '').split(',').filter(Boolean)).forEach((id) => {
+            const el = document.getElementById(id);
+            if (!el || el.closest('.hidden')) return;
+            const r = el.getBoundingClientRect();
+            if (r.top <= line && r.bottom > line) active = btn;
+        });
     });
     nav.querySelectorAll('button[data-arg]').forEach((btn) => btn.classList.toggle('active', btn === active));
 }
@@ -2007,19 +2079,49 @@ async function spinLottery(){
 }
 
 // 載入並顯示全站大獎公告
+//
+// 橫幅放在頂端列「下方」、可以關掉：以前它固定在畫面最上層，會整條蓋住頂端列，
+// 有大獎公告的時候連「登出」都按不到（教室共用電腦上這很要命）。
+// 關掉的是這一則；有新的大獎才會再出現，換人登入也會再出現。
+let dismissedAnnouncement = null;
+
 async function loadLotteryAnnouncement() {
     try {
         const data = await apiRequest('/lottery/announcement', 'GET');
         const banner = document.getElementById('globalAnnouncement');
         if (!banner || !data.success || !data.announcement) return;
+        const a = data.announcement;
+        const key = `${a.createdAt || ''}|${a.prizeName || ''}`;
+        if (key === dismissedAnnouncement) return;
 
-        banner.innerHTML = `🎊 恭喜 <strong>${data.announcement.displayName}</strong> 抽到 <strong>${data.announcement.prizeName}</strong>！全站慶祝！ 🎊`;
+        // 名字在後端就遮好了（得獎的本人看全名），這裡只負責跳脫
+        banner.innerHTML = `<span>🎊 恭喜 <strong>${escapeText(a.displayName)}</strong> 抽到 `
+            + `<strong>${escapeText(a.prizeName)}</strong>！全站慶祝！ 🎊</span>`
+            + '<button type="button" class="ann-close" data-action="dismissAnnouncement" aria-label="關閉公告">×</button>';
+        banner.dataset.key = key;
         banner.classList.remove('hidden');
         banner.classList.add('global-announcement');
+        placeAnnouncement();
     } catch (error) {
         console.error('載入大獎公告失敗:', error);
     }
 }
+
+/** 橫幅貼在頂端列的正下方（頂端列的高度隨螢幕寬度變）。 */
+function placeAnnouncement() {
+    const banner = document.getElementById('globalAnnouncement');
+    const bar = document.querySelector('header.app-bar');
+    if (!banner || !bar || banner.classList.contains('hidden')) return;
+    banner.style.top = Math.max(0, Math.round(bar.getBoundingClientRect().bottom)) + 'px';
+}
+
+function dismissAnnouncement() {
+    const banner = document.getElementById('globalAnnouncement');
+    if (!banner) return;
+    dismissedAnnouncement = banner.dataset.key || null;
+    banner.classList.add('hidden');
+}
+window.addEventListener('resize', placeAnnouncement);
 
 // 大獎特效 - 彩帶效果
 function createConfetti(){
@@ -2088,7 +2190,9 @@ function applyRoleView() {
         ['balanceStrip', ['student']],
         ['plateCard', ['student']],
         ['ranking', ['student', 'teacher', 'admin']],
+        ['classRanking', ['student', 'teacher', 'admin']],
         ['trend', ['student', 'teacher', 'admin']],
+        ['cleanRate', ['student', 'teacher', 'admin']],
         ['shop', ['student']],
         ['survey', ['student']],
         ['leader', ['lunch_leader']],
@@ -2135,14 +2239,14 @@ function applyRoleView() {
 
 const ROLE_PANEL_ORDER = {
     // 學生兼午餐長：紀錄 →（紀錄完最常接著找別班補菜）支援 → 其餘學生區塊
-    lunch_leader: ['leader', 'supportTaskCard', 'home', 'shop', 'ranking', 'trend', 'survey'],
+    lunch_leader: ['leader', 'supportTaskCard', 'home', 'shop', 'ranking', 'classRanking', 'trend', 'cleanRate', 'survey'],
     // 老師：先看本班今天的餐盤結果
-    teacher: ['teacher', 'home', 'supportTaskCard', 'ranking', 'trend'],
+    teacher: ['teacher', 'home', 'supportTaskCard', 'ranking', 'classRanking', 'trend', 'cleanRate'],
     // 學生：看自己的幣與午餐狀況，然後才是兌換
-    student: ['home', 'supportTaskCard', 'shop', 'ranking', 'trend', 'survey'],
+    student: ['home', 'supportTaskCard', 'shop', 'ranking', 'classRanking', 'trend', 'cleanRate', 'survey'],
     parent: ['parentZone'],
     technician: ['techZone'],
-    admin: ['adminZone', 'techZone', 'home', 'supportTaskCard', 'ranking', 'trend'],
+    admin: ['adminZone', 'techZone', 'home', 'supportTaskCard', 'ranking', 'classRanking', 'trend', 'cleanRate'],
 };
 
 /** 底部導覽也跟著同一套優先順序，避免畫面順序與導覽順序不一致。 */
@@ -2181,11 +2285,11 @@ async function loadRoleData() {
     if (role === 'parent') return loadChildStatus();
     if (role === 'technician') return loadDevices();   // 技術員只管硬體，不載入學生相關資料
 
-    const tasks = [loadSupportDishes(), loadHeroBoard(), loadTrend()];
+    const tasks = [loadSupportDishes(), loadHeroBoard(), loadClassBoard(), loadTrend(), loadCleanRate()];
     if (role === 'admin') tasks.push(refreshAdminActive(), loadDevices());
     if (role === 'teacher') tasks.push(loadClassPlates());
     if (isLeader) tasks.push(loadRecordToday().then(() => loadWeighQueue()));
-    if (role === 'student') tasks.push(loadPlateToday(), loadShopItems());
+    if (role === 'student') tasks.push(loadPlateToday(), loadShopItems(), loadMyRank());
     await Promise.all(tasks);
 }
 
@@ -2465,7 +2569,7 @@ function capturePlate(el) {
             }
             renderPlate(data.scan, { served: true, model: data.model });
             await loadUserData();
-            await loadPlateToday();
+            await Promise.all([loadPlateToday(), loadMyRank()]);
         } catch (error) {
             toast('辨識失敗：' + (error.message || '請稍後再試'));
             await loadPlateToday();
@@ -2716,10 +2820,62 @@ async function loadTrend(el) {
             if (stats) stats.textContent = '';
             return;
         }
+        renderTrendToday(data.today, scope);
         renderTrendChart(data);
     } catch (error) {
         box.innerHTML = '<p>載入失敗</p>';
     }
+}
+
+/**
+ * 今日剩餘量框：今日人均剩食克數，右邊是跟上一次（通常是昨天）比的增減百分比。
+ * 比較少（或持平）→ 綠框、綠字；比較多 → 紅框、紅字；沒得比 → 不上色。
+ * 人均只算已經按下「完成紀錄」的班，量到一半的數字不拿來比。
+ */
+function renderTrendToday(t, scope) {
+    const box = document.getElementById('trendToday');
+    if (!box) return;
+    box.className = 'trend-today';
+    if (!t) { box.innerHTML = ''; return; }
+    const who = scope === 'school' ? '全校' : '本班';
+    const head = `<div class="tt-head">今日剩餘量・${who}</div>`;
+    const md = (d) => d.slice(5).replace('-', '/');
+
+    if (t.perCapitaG === null) {
+        box.innerHTML = head + `<p class="tt-empty">${t.status === 'measuring'
+            ? '還在稱重，午餐長按下「完成紀錄」後就會算出今天的人均'
+            : '今天還沒有稱重紀錄'}</p>`;
+        return;
+    }
+
+    const c = t.compare;
+    let tone = '';
+    let chip = '';
+    let versus = '前面沒有可以比較的紀錄';
+    if (c) {
+        const when = c.isYesterday ? '昨日' : md(c.date);
+        versus = `較${when}（人均 ${c.perCapitaG} g）`;
+        if (c.changePct === null) {
+            tone = 'bad';                               // 上次 0 g、今天有剩：一定是變多，只是算不出百分比
+            chip = '<span class="tt-change up">增加</span>';
+        } else {
+            tone = c.changePct > 0 ? 'bad' : 'good';
+            const sign = c.changePct > 0 ? '+' : c.changePct < 0 ? '−' : '±';
+            chip = `<span class="tt-change ${c.changePct > 0 ? 'up' : 'down'}">${sign}${Math.abs(c.changePct)}%</span>`;
+        }
+    }
+    if (tone) box.classList.add(tone);
+
+    const scale = scope === 'school'
+        ? `已完成 ${t.classesDone} 班${t.classesMeasuring ? `，還有 ${t.classesMeasuring} 班在量` : ''}`
+        : `全班共 ${Math.round(t.leftoverG)} g、${t.servings} 份`;
+    box.innerHTML = head + `
+        <div class="tt-main">
+            <span class="tt-label">人均</span>
+            <span class="tt-value">${t.perCapitaG}<small> g</small></span>
+            ${chip}
+        </div>
+        <p class="tt-sub">${versus}　·　${scale}</p>`;
 }
 
 function renderTrendChart(data) {
@@ -2758,6 +2914,119 @@ function renderTrendChart(data) {
             + (data.stats.worstDay ? `　最多：${data.stats.worstDay}` : '');
     }
 }
+
+
+// ============================================================
+// 光盤率變化（本班＋全校平均，同一張折線圖）
+// ============================================================
+//
+// 光盤率＝餐盤剩 0–3% 的人數 ÷ 全班在籍學生數，由後端算好。
+// 沒有人拍的日子是 null：線在那裡斷開，不畫成 0。
+// SVG 依容器的實際寬度畫（1 單位＝1px），手機上字才不會跟著縮到看不見。
+
+let cleanRange = 'week';
+let lastCleanData = null;
+
+async function loadCleanRate(el) {
+    if (el && el.dataset && el.dataset.range) cleanRange = el.dataset.range;
+    const box = document.getElementById('cleanChart');
+    const stats = document.getElementById('cleanStats');
+    if (!box) return;
+    if (!lastCleanData) box.innerHTML = '<p>載入中...</p>';
+    try {
+        const data = await apiRequest(`/stats/clean-rate?range=${cleanRange}`, 'GET');
+        if (!data.success) {
+            lastCleanData = null;
+            box.innerHTML = `<p>${escapeText(data.message || '載入失敗')}</p>`;
+            if (stats) stats.textContent = '';
+            return;
+        }
+        lastCleanData = data;
+        renderCleanChart(data);
+    } catch (error) {
+        box.innerHTML = '<p>載入失敗</p>';
+    }
+}
+
+function renderCleanChart(data) {
+    const box = document.getElementById('cleanChart');
+    const stats = document.getElementById('cleanStats');
+    if (!box) return;
+    const pts = data.points || [];
+    const hasClass = Boolean(data.classId);
+    if (!pts.some((p) => p.classRate !== null || p.schoolRate !== null)) {
+        box.innerHTML = '<p>這段期間還沒有人拍餐盤</p>';
+        if (stats) stats.textContent = '';
+        return;
+    }
+
+    const W = Math.max(280, Math.round((box.clientWidth || 640) - 8));
+    const H = 220, L = 42, R = 26, T = 16, B = 30;     // 右邊留到最後一個日期標籤的一半寬
+    const n = pts.length;
+    const x = (i) => L + (n === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (n - 1));
+    const y = (v) => T + ((100 - v) * (H - T - B)) / 100;
+    const md = (d) => d.slice(5).replace('-', '/');
+    const f = (v) => Math.round(v * 10) / 10;
+
+    const grid = [0, 25, 50, 75, 100].map((v) => `
+        <line class="cr-grid" x1="${L}" x2="${W - R}" y1="${f(y(v))}" y2="${f(y(v))}"></line>
+        <text class="cr-ylab" x="${L - 6}" y="${f(y(v) + 4)}" text-anchor="end">${v}%</text>`).join('');
+    // 日期標籤從今天往回每隔 step 天標一個，至少隔 44px，30 天的圖不會擠成一團
+    const step = Math.max(1, Math.ceil(n / Math.max(2, Math.floor((W - L - R) / 44))));
+    const xlab = pts.map((p, i) => ((n - 1 - i) % step === 0
+        ? `<text class="cr-xlab" x="${f(x(i))}" y="${H - 9}" text-anchor="middle">${md(p.date)}</text>` : '')).join('');
+
+    const series = (key, cls, tip) => {
+        let segs = [];
+        let cur = [];
+        pts.forEach((p, i) => {
+            if (p[key] === null) { if (cur.length) segs.push(cur); cur = []; return; }
+            cur.push([f(x(i)), f(y(p[key]))]);
+        });
+        if (cur.length) segs.push(cur);
+        const lines = segs.filter((sg) => sg.length > 1)
+            .map((sg) => `<polyline class="cr-line ${cls}" points="${sg.map((q) => q.join(',')).join(' ')}"></polyline>`).join('');
+        const dots = pts.map((p, i) => (p[key] === null ? '' : `
+            <circle class="cr-dot ${cls}" cx="${f(x(i))}" cy="${f(y(p[key]))}" r="${cls === 'class' ? 4 : 3.5}">
+                <title>${escapeText(tip(p))}</title></circle>`)).join('');
+        return lines + dots;
+    };
+    const classTip = (p) => `${md(p.date)} 本班 ${p.classRate}%（光盤 ${p.classClean}／${data.classSize} 人，拍了 ${p.classScanned} 人）`;
+    const schoolTip = (p) => `${md(p.date)} 全校平均 ${p.schoolRate}%（${p.schoolClasses} 班有資料）`;
+    // 7 天的圖在本班的點上標數字；30 天太密就只靠滑過看
+    const values = hasClass && n <= 10 ? pts.map((p, i) => (p.classRate === null ? '' : `
+        <text class="cr-val" x="${f(x(i))}" y="${f(Math.max(T + 10, y(p.classRate) - 9))}" text-anchor="middle">${p.classRate}%</text>`)).join('') : '';
+
+    const label = `光盤率變化：${hasClass ? `本班平均 ${data.stats.classAvg == null ? '—' : data.stats.classAvg + '%'}，` : ''}`
+        + `全校平均 ${data.stats.schoolAvg == null ? '—' : data.stats.schoolAvg + '%'}`;
+    box.innerHTML = `
+        <div class="cr-legend">
+            ${hasClass ? `<span class="cr-key class">本班${data.classLabel ? `（${escapeText(data.classLabel)}）` : ''}</span>` : ''}
+            <span class="cr-key school">全校平均</span>
+        </div>
+        <div class="cr-wrap">
+            <svg class="cr-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${escapeAttr(label)}">
+                ${grid}${xlab}
+                ${series('schoolRate', 'school', schoolTip)}
+                ${hasClass ? series('classRate', 'class', classTip) : ''}
+                ${values}
+            </svg>
+        </div>`;
+
+    if (stats) {
+        stats.textContent = (hasClass
+            ? `本班平均 ${data.stats.classAvg == null ? '—' : data.stats.classAvg + '%'}（有拍的 ${data.stats.classDays} 天，全班 ${data.classSize} 人）　`
+            : '')
+            + `全校平均 ${data.stats.schoolAvg == null ? '—' : data.stats.schoolAvg + '%'}`;
+    }
+}
+
+// 轉向或拉寬視窗：照新的寬度重畫（字維持 1:1，不跟著縮放）
+let cleanResizeTimer = null;
+window.addEventListener('resize', () => {
+    clearTimeout(cleanResizeTimer);
+    cleanResizeTimer = setTimeout(() => { if (lastCleanData) renderCleanChart(lastCleanData); }, 200);
+});
 
 
 // ============================================================
@@ -2974,8 +3243,11 @@ const ACTION_HANDLERS = {
     setTareLatest: (el) => setTareLatest(el),
     showReadings: (el) => showReadings(el),
     loadTrend: (el) => loadTrend(el),
-    // 個人英雄榜
+    loadCleanRate: (el) => loadCleanRate(el),
+    dismissAnnouncement: () => dismissAnnouncement(),
+    // 個人英雄榜、班際排行
     loadHeroBoard: () => loadHeroBoard(),
+    loadClassBoard: () => loadClassBoard(),
     // 管理員：從 Google 試算表同步名冊
     syncStudents: () => syncStudents(),
     syncStudentsDryRun: () => syncStudentsDryRun(),
