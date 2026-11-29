@@ -25,6 +25,7 @@ const adminRoutes = require('./routes/admin');
 // IoT：ESP32 稱重模組與技術員專區
 const deviceRoutes = require('./routes/device');
 const technicianRoutes = require('./routes/technician');
+const noticeRoutes = require('./routes/notice');
 
 // 資料庫初始化
 const { initializeDatabase } = require('./config/seed');
@@ -143,6 +144,8 @@ app.use('/api/stats', statsRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/device', deviceRoutes);
 app.use('/api/tech', technicianRoutes);
+app.use('/api/notices', noticeRoutes.notices);
+app.use('/api/reports', noticeRoutes.reports);
 
 // 開發/測試端點：不需登入就能建帳號，所以預設只在連模擬器時開（見 lib/runtimeFlags.js）
 if (debugRoutesEnabled()) {

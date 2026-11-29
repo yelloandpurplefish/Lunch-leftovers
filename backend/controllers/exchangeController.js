@@ -1,6 +1,6 @@
 const { db, admin } = require('../config/firebase');
 const { COIN_HOLDER_ROLES } = require('../config/schema');
-const { getShopState, closedReason } = require('../lib/shop');
+const { getShopState, closedReason, getLotteryState, lotteryClosedReason } = require('../lib/shop');
 const { applyInTx } = require('../lib/coins');
 
 /** 文件 id 只收英數、底線、連字號：擋掉「a/b/c」這種會指到別的集合的路徑。 */
@@ -121,7 +121,8 @@ const redeemItem = async (req, res) => {
         cost,
         requestId: requestId || null,
         exchangedAt: admin.firestore.FieldValue.serverTimestamp(),
-        status: 'completed'
+        // 實體商品：先記待領取，管理員交給學生後在面板標記「已發放」（見 rewardController）
+        status: 'pending'
       });
 
       return {
@@ -188,12 +189,14 @@ const getExchangeItems = async (req, res) => {
 
     // 關閉期間仍回商品清單（學生看得到獎品才有動機），
     // 但要讓前端知道現在換不了，否則按下去才吃 503 體驗很差。
-    const shop = await getShopState();
+    const [shop, lottery] = await Promise.all([getShopState(), getLotteryState()]);
     res.status(200).json({
       success: true,
       items,
       shopEnabled: shop.enabled,
-      shopClosedReason: shop.enabled ? null : closedReason(shop)
+      shopClosedReason: shop.enabled ? null : closedReason(shop),
+      lotteryEnabled: lottery.enabled,
+      lotteryClosedReason: lottery.enabled ? null : lotteryClosedReason(lottery)
     });
   } catch (error) {
     console.error('獲取物品列表失敗:', error);

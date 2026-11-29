@@ -77,7 +77,8 @@ const LIMITS = {
   'plate.rewards.clean': [0, 1000],
   'plate.rewards.little': [0, 1000],
   'plate.rewards.half': [0, 1000],
-  'plate.rewards.most': [0, 1000],
+  // 剩一半以上可以設負數＝扣幣（扣到 0 為止，不會變負餘額）
+  'plate.rewards.most': [-1000, 1000],
   'intake.normalKcal': [0, 5000],
   // 調整量不設上限為 normalKcal 的一半，是因為面板可能先改這個再改那個；
   // 真正不合理的組合（調整量 > 基準）在算出來時夾在 0 以上，見 lib/bmi.js
@@ -89,7 +90,10 @@ const LIMITS = {
 };
 
 /** 只能是整數的參數：幣與人數沒有小數。 */
-const INTEGER = new Set(['parent.signInReward', 'leaderboard.size']);
+const INTEGER = new Set([
+  'plate.rewards.clean', 'plate.rewards.little', 'plate.rewards.half', 'plate.rewards.most',
+  'parent.signInReward', 'leaderboard.size',
+]);
 
 /**
  * 驗證面板送來的參數。

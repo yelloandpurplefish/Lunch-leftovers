@@ -42,6 +42,11 @@ const COL = {
   /** 學生拍自己餐盤的辨識結果：一人一天一筆（照片不存）。 */
   plateScans: 'plate_scans',
   coinTx: 'coin_transactions',   // ESG 幣總帳
+
+  /** 系統公告與個人通知：一則一筆，用 audienceKeys 決定誰收得到（見 lib/notices.js）。 */
+  notices: 'notices',
+  /** 系統問題回報：使用者回報、管理員標記處理階段（歷程留在 history）。 */
+  issueReports: 'issue_reports',
 };
 
 // ── 角色 ────────────────────────────────────────────────────────────

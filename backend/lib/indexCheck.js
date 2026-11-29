@@ -71,8 +71,10 @@ function buildProbe(db, def) {
   let q = db.collection(def.collectionGroup);
   const parts = [];
   for (const f of eqs) {
-    q = q.where(f.fieldPath, '==', PROBE_VALUE);
-    parts.push(`${f.fieldPath}==?`);
+    // 陣列欄位的索引（arrayConfig: CONTAINS）要用 array-contains 探測，用 == 會測到別種索引
+    const op = f.arrayConfig === 'CONTAINS' ? 'array-contains' : '==';
+    q = q.where(f.fieldPath, op, PROBE_VALUE);
+    parts.push(`${f.fieldPath} ${op} ?`);
   }
   const dir = String(last.order || 'ASCENDING') === 'DESCENDING' ? 'desc' : 'asc';
   q = q.orderBy(last.fieldPath, dir).limit(1);

@@ -35,6 +35,7 @@
                 <span class="user-name" id="userDisplayName"></span>
                 <span class="user-sub"><span id="userRoleTag" class="role-tag"></span><span id="lastRefreshed" class="refreshed-at"></span></span>
             </div>
+            <button class="icon-btn notice-btn" data-action="openNotices" id="noticeBtn" title="系統公告" aria-label="系統公告">🔔<span class="notice-dot hidden" id="noticeDot"></span></button>
             <button class="icon-btn" data-action="refreshNow" id="refreshBtn" title="重新載入資料" aria-label="重新載入資料">⟳</button>
             <button class="logout-btn" data-action="handleLogout">登出</button>
         </div>
@@ -394,6 +395,9 @@
         <p>載入中...</p>
     </div>
 
+    <!-- 兌換與抽到的獎品：先是「待領取」，老師或管理員交給你之後變成「已發放」 -->
+    <div id="myRewards" class="my-rewards"></div>
+
 </section>
 
 <section id="survey" class="page survey hidden">
@@ -504,6 +508,9 @@
             <button data-action="adminTab" data-tab="settings" class="admin-tab">設定</button>
             <button data-action="adminTab" data-tab="sync" class="admin-tab">同步</button>
             <button data-action="adminTab" data-tab="health" class="admin-tab">資料檢查</button>
+            <button data-action="adminTab" data-tab="rewards" class="admin-tab">獎勵</button>
+            <button data-action="adminTab" data-tab="notices" class="admin-tab">公告</button>
+            <button data-action="adminTab" data-tab="reports" class="admin-tab">回報</button>
         </nav>
 
         <!-- 總覽 -->
@@ -611,6 +618,25 @@
                 <p id="shopToggleMeta" class="field-hint"></p>
             </section>
 
+            <!-- 抽獎開關：跟兌換商城分開（LOTTERY_ENABLED 是營運層硬開關） -->
+            <section class="admin-section shop-toggle-card">
+                <h3>🎰 抽獎開關</h3>
+                <p class="field-hint">跟兌換商城分開：可以只停抽獎、兌換照常，或反過來。暫停時抽獎端點會一併擋下。</p>
+                <label class="sync-opt">
+                    <input type="checkbox" id="lotteryToggle">
+                    開放抽獎
+                </label>
+                <div class="form-row">
+                    <label for="lotteryMessage">暫停說明</label>
+                    <input type="text" id="lotteryMessage" maxlength="200" placeholder="例如：獎品補貨中">
+                </div>
+                <div class="sync-actions">
+                    <button data-action="saveLotteryState">💾 儲存</button>
+                </div>
+                <p id="lotteryToggleResult" class="verify-result"></p>
+                <p id="lotteryToggleMeta" class="field-hint"></p>
+            </section>
+
             <!-- 桶型皮重：全校共用。量測時要指定用哪一台秤。 -->
             <section class="admin-section tare-card">
                 <h3>⚖️ 桶型扣重（空桶重）</h3>
@@ -704,6 +730,78 @@
             </section>
         </div>
 
+        <!-- 獎勵：兌換與抽獎的實體獎品，交給學生之後標記已發放；兌換可以取消並退幣 -->
+        <div class="admin-pane hidden" id="adminPane-rewards">
+            <section class="admin-section">
+                <h3>🎁 待處理獎勵</h3>
+                <p class="field-hint">學生兌換或抽到的獎品會先列在這裡。交給學生之後按「已發放」；兌換的商品不給了可以「取消並退幣」（同時補回庫存）。抽獎結果不能退。</p>
+                <div class="sync-actions">
+                    <button data-action="loadAdminRewards" data-view="pending" class="secondary-btn">待處理</button>
+                    <button data-action="loadAdminRewards" data-view="history" class="secondary-btn">處理紀錄</button>
+                </div>
+                <div id="adminRewardList">載入中...</div>
+            </section>
+        </div>
+
+        <!-- 公告：發布範圍從全系統到個人，可選含不含家長 -->
+        <div class="admin-pane hidden" id="adminPane-notices">
+            <section class="admin-section notice-compose">
+                <h3>📣 發布公告</h3>
+                <div class="form-row">
+                    <label for="noticeTitleInput">標題</label>
+                    <input type="text" id="noticeTitleInput" maxlength="60" placeholder="例如：下週一起改為 12:10 開始用餐">
+                </div>
+                <div class="form-row">
+                    <label for="noticeBodyInput">內容</label>
+                    <textarea id="noticeBodyInput" rows="4" maxlength="2000"></textarea>
+                </div>
+                <div class="form-row notice-scope-row">
+                    <label for="noticeScope">發布範圍</label>
+                    <select id="noticeScope" data-change="syncNoticeScope">
+                        <option value="all">全系統</option>
+                        <option value="grade">某個年級</option>
+                        <option value="class">某個班級</option>
+                        <option value="user">某個人</option>
+                    </select>
+                    <select id="noticeGrade" class="hidden" aria-label="年級"></select>
+                    <select id="noticeClass" class="hidden" aria-label="班級"></select>
+                    <input type="text" id="noticeAccount" class="hidden" placeholder="帳號（學號或 Email）" aria-label="帳號">
+                </div>
+                <label class="sync-opt">
+                    <input type="checkbox" id="noticeParents">
+                    也發給家長（發給個人時，只有對學生有效：會一起發給他的家長）
+                </label>
+                <div class="sync-actions">
+                    <button data-action="publishNotice">📣 發布</button>
+                </div>
+                <p id="noticePublishResult" class="verify-result"></p>
+            </section>
+            <section class="admin-section">
+                <h3>發布紀錄</h3>
+                <div id="adminNoticeList">載入中...</div>
+            </section>
+        </div>
+
+        <!-- 系統問題回報：標記處理階段，已結案的也能從紀錄調出來 -->
+        <div class="admin-pane hidden" id="adminPane-reports">
+            <section class="admin-section">
+                <h3>🛠 系統問題回報</h3>
+                <div class="sync-actions">
+                    <label class="sync-opt">顯示
+                        <select id="reportFilter" data-change="loadAdminReports">
+                            <option value="open">還沒結案（新回報＋處理中）</option>
+                            <option value="all">全部（含歷史）</option>
+                            <option value="new">新回報</option>
+                            <option value="in_progress">處理中</option>
+                            <option value="resolved">已解決</option>
+                            <option value="wontfix">不處理</option>
+                        </select>
+                    </label>
+                </div>
+                <div id="adminReportList">載入中...</div>
+            </section>
+        </div>
+
     </div>
 
     <!-- 帳號操作面板（依角色顯示能做的事） -->
@@ -769,6 +867,28 @@
 
 <!-- 全站大獎公告 -->
 <div id="globalAnnouncement" class="global-announcement hidden"></div>
+
+<!-- 系統公告：所有登入的人都有。最下面是系統問題回報（管理員在「回報」分頁處理）。 -->
+<div id="noticeDrawer" class="drawer hidden" role="dialog" aria-modal="true" aria-labelledby="noticeTitle">
+    <div class="drawer-backdrop" data-action="closeNotices"></div>
+    <aside class="drawer-panel notice-panel">
+        <button class="drawer-close" data-action="closeNotices" aria-label="關閉">✕</button>
+        <h3 id="noticeTitle" class="notice-title">🔔 系統公告</h3>
+        <div id="noticeList" class="notice-list"></div>
+
+        <section class="drawer-section report-box">
+            <h4>🛠 系統問題回報</h4>
+            <p class="field-hint">遇到錯誤、看不懂的地方或建議都可以寫下來，管理員處理後會在下面更新進度。</p>
+            <textarea id="reportBody" rows="3" maxlength="1000" placeholder="例如：拍餐盤時一直顯示載入中"></textarea>
+            <div class="report-actions">
+                <span class="field-hint"><span id="reportCount">0</span>/1000</span>
+                <button data-action="submitReport" id="reportBtn">送出回報</button>
+            </div>
+            <p id="reportResult" class="verify-result"></p>
+            <div id="myReports" class="my-reports"></div>
+        </section>
+    </aside>
+</div>
 
 <!-- 抽獎彈窗 -->
 <div id="lotteryModal" class="lottery-modal">

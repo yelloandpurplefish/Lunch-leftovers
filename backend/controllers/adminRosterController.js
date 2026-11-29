@@ -696,7 +696,8 @@ const clearPlate = handle('清除餐盤結果', async (req, res) => {
   const { date } = req.params;
   if (!isYmd(date)) return bad(res, 400, '日期格式需為 YYYY-MM-DD');
   const r = await plates.clearResult({ userId: req.params.userId, date, by: req.user.uid, note: norm(req.query.note) });
-  return res.status(200).json({ success: true, message: `已清除 ${date} 的結果${r.reclaimed ? `，收回 ${r.reclaimed} ESG 幣` : ''}`, ...r });
+  const coinNote = r.reclaimed > 0 ? `，收回 ${r.reclaimed} ESG 幣` : r.reclaimed < 0 ? `，退回當初扣的 ${-r.reclaimed} ESG 幣` : '';
+  return res.status(200).json({ success: true, message: `已清除 ${date} 的結果${coinNote}`, ...r });
 });
 
 /** PUT /api/admin/users/:userId/binding  body: { studentId | studentAccount }（家長） */

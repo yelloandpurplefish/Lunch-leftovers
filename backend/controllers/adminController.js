@@ -506,8 +506,8 @@ const syncMenus = async (req, res) => {
  */
 const getShop = async (req, res) => {
   try {
-    const state = await shop.getShopState({ force: true });
-    return res.status(200).json({ success: true, shop: state });
+    const [state, lottery] = await Promise.all([shop.getShopState({ force: true }), shop.getLotteryState({ force: true })]);
+    return res.status(200).json({ success: true, shop: state, lottery });
   } catch (error) {
     console.error('讀取商城開關失敗:', error);
     return res.status(500).json({ success: false, message: error.message || '讀取商城開關失敗' });
@@ -545,6 +545,34 @@ const updateShop = async (req, res) => {
   }
 };
 
+
+/**
+ * PUT /api/admin/lottery
+ * body: { enabled: boolean, message?: string }   抽獎的開關，跟兌換商城分開
+ */
+const updateLottery = async (req, res) => {
+  try {
+    if (typeof req.body.enabled !== 'boolean') {
+      return res.status(400).json({ success: false, message: 'enabled 需為 true 或 false' });
+    }
+    const state = await shop.setLotteryEnabled({
+      enabled: req.body.enabled,
+      message: req.body.message,
+      uid: req.user.uid,
+      displayName: req.user.displayName,
+    });
+    return res.status(200).json({
+      success: true,
+      message: state.enabled
+        ? '抽獎已開放'
+        : (state.lockedByEnv ? '已記錄為開啟，但這個環境的 LOTTERY_ENABLED 仍鎖著抽獎' : '抽獎已暫停'),
+      lottery: state,
+    });
+  } catch (error) {
+    console.error('設定抽獎開關失敗:', error);
+    return res.status(500).json({ success: false, message: '設定抽獎開關失敗' });
+  }
+};
 
 // ── 桶型皮重（空桶扣重）────────────────────────────────────────
 /**
@@ -676,6 +704,7 @@ module.exports = {
   syncMenus,
   getShop,
   updateShop,
+  updateLottery,
   getBucketTare,
   measureBucketTare,
   updateBucketTare,

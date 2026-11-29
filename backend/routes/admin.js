@@ -13,10 +13,12 @@ const roster = require('../controllers/adminRosterController');
 const {
   getCoinRules, updateCoinRules,
   syncStudents, syncMenus,
-  getShop, updateShop,
+  getShop, updateShop, updateLottery,
   getBucketTare, measureBucketTare, updateBucketTare,
 } = require('../controllers/adminController');
 const consistency = require('../lib/consistency');
+const noticeCtl = require('../controllers/noticeController');
+const rewardCtl = require('../controllers/rewardController');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { ROLES } = require('../config/schema');
 
@@ -55,6 +57,14 @@ router.post('/sync/students', ...adminOnly, syncStudents);
 router.post('/sync/menus', ...adminOnly, syncMenus);
 router.get('/shop', ...adminOnly, getShop);
 router.put('/shop', ...adminOnly, updateShop);
+router.put('/lottery', ...adminOnly, updateLottery);
+// 系統公告（發布＋紀錄）、問題回報（處理階段）、待處理獎勵（發放／取消退幣）
+router.get('/notices', ...adminOnly, noticeCtl.adminListNotices);
+router.post('/notices', ...adminOnly, noticeCtl.adminPublishNotice);
+router.get('/reports', ...adminOnly, noticeCtl.adminListReports);
+router.patch('/reports/:id', ...adminOnly, noticeCtl.adminUpdateReport);
+router.get('/rewards', ...adminOnly, rewardCtl.listRewards);
+router.patch('/rewards/:kind/:id', ...adminOnly, rewardCtl.handleReward);
 router.get('/bucket-tare', ...adminOnly, getBucketTare);
 router.post('/bucket-tare/measure', ...adminOnly, measureBucketTare);
 router.put('/bucket-tare', ...adminOnly, updateBucketTare);

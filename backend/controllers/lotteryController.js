@@ -101,6 +101,8 @@ const spinLottery = async (req, res) => {
           requestId: requestId || null,
           drawnAt: now,
           isGrandPrize: prize.type === 'grand',
+          // 獎品是實體物品：先記待領取，管理員發給學生後標記「已發放」
+          status: 'pending',
         });
         if (prize.type === 'grand') {
           tx.set(db.collection('lottery_announcements').doc('latest'), {

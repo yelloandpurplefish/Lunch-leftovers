@@ -29,7 +29,8 @@ async function rewardTable() {
   const out = {};
   for (const t of PLATE.tiers) {
     const v = Number(r[t.level]);
-    out[t.level] = Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
+    // 負數只有「剩一半以上」允許（設定驗證會擋其他級距），代表扣幣
+    out[t.level] = Number.isFinite(v) ? Math.round(v) : 0;
   }
   return out;
 }
@@ -126,7 +127,8 @@ async function clearResult({ userId, date, by, note = '' }) {
     const prev = prevSnap.data();
     let applied = 0;
     const holder = userSnap.exists && COIN_HOLDER_ROLES.includes(userSnap.data().role);
-    if (holder && Number(prev.coinsAwarded || 0) > 0) {
+    // 當初發了幣就收回（夾在 0）；當初是扣幣（剩一半以上設成負數）就退回
+    if (holder && Number(prev.coinsAwarded || 0) !== 0) {
       applied = applyInTx(tx, {
         userRef, user: userSnap.data(),
         delta: -Number(prev.coinsAwarded || 0),

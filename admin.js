@@ -11,6 +11,9 @@
 //   帳號     搜尋或依角色瀏覽 → 點一個人打開操作面板，依角色顯示能做的事
 //   設定／同步  發幣額度與建議攝取、商城、桶型皮重；Google 試算表同步
 //   資料檢查  一致性檢查與 ESG 餘額對帳
+//   獎勵     學生兌換與抽到的實體獎品：待處理 → 已發放；兌換可以取消並退幣
+//   公告     發布系統公告（全系統、年級、班級、個人，可含家長）與發布紀錄
+//   回報     系統問題回報：標記處理階段，已結案的從「全部」調出來
 //
 // 本檔依賴 app.js 的 apiRequest、escapeText、escapeAttr、ACTION_HANDLERS（同一個全域範圍）。
 
@@ -98,7 +101,8 @@ function resetAdminState() {
     });
     document.querySelectorAll('.admin-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'overview'));
     document.querySelectorAll('.admin-pane').forEach((p) => p.classList.toggle('hidden', p.id !== 'adminPane-overview'));
-    ['adminOverview', 'classPickerList', 'userResults', 'consistencyResult', 'balanceResult', 'userDrawerBody']
+    ['adminOverview', 'classPickerList', 'userResults', 'consistencyResult', 'balanceResult', 'userDrawerBody',
+        'adminRewardList', 'adminNoticeList', 'adminReportList', 'noticePublishResult']
         .forEach((id) => { const el = $id(id); if (el) el.innerHTML = ''; });
     const detail = $id('classDetail');
     if (detail) detail.innerHTML = '<p class="empty-state">從班級清單選一個班</p>';
@@ -125,6 +129,9 @@ async function adminTab(el) {
         await loadShopState();
         await loadBucketTare();
     }
+    if (tab === 'rewards') await loadAdminRewards();
+    if (tab === 'notices') await loadAdminNotices();
+    if (tab === 'reports') await loadAdminReports();
     if (tab === 'health') {
         await ensureClassList();
         const sel = $id('balanceClass');
@@ -1054,8 +1061,162 @@ async function fixBalances() {
 }
 
 // ── 註冊到 app.js 的事件委派 ─────────────────────────────────────
+// ── 獎勵：兌換與抽獎的實體獎品 ────────────────────────────────────
+
+let rewardView = 'pending';
+const fmtAt = (iso) => (iso ? new Date(iso).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+
+async function loadAdminRewards(el) {
+    if (el && el.dataset && el.dataset.view) rewardView = el.dataset.view;
+    document.querySelectorAll('[data-action="loadAdminRewards"]').forEach((b) => b.classList.toggle('active', b.dataset.view === rewardView));
+    const box = $id('adminRewardList');
+    if (!box) return;
+    box.innerHTML = '<p>載入中...</p>';
+    const d = await adminCall('GET', `/admin/rewards?view=${rewardView}`, null, { quiet: true });
+    if (!d) { box.innerHTML = '<p>載入失敗</p>'; return; }
+    if (!d.rewards.length) {
+        box.innerHTML = `<p class="empty-state">${rewardView === 'pending' ? '目前沒有待處理的獎勵' : '還沒有處理紀錄'}</p>`;
+        return;
+    }
+    box.innerHTML = (rewardView === 'pending' ? `<p class="field-hint">共 ${d.rewards.length} 筆待處理，先成交的排前面。</p>` : '')
+        + `<div class="table-scroll"><table class="data-table reward-table">
+            <thead><tr><th>成交時間</th><th>學生</th><th>班級</th><th>種類</th><th>品項</th><th class="num">ESG</th><th>狀態</th><th></th></tr></thead>
+            <tbody>${d.rewards.map((r) => `
+                <tr>
+                    <td>${escapeText(fmtAt(r.at))}</td>
+                    <td>${escapeText(r.displayName || '')}<br><small>${escapeText(r.account || '')}</small></td>
+                    <td>${escapeText(r.classLabel || '')}</td>
+                    <td>${escapeText(r.kindLabel)}</td>
+                    <td>${escapeText(r.item || '')}</td>
+                    <td class="num">${Number(r.cost) || 0}</td>
+                    <td><span class="status-chip st-${escapeAttr(r.status)}">${escapeText(r.statusLabel)}</span>
+                        ${r.handledByName ? `<br><small>${escapeText(r.handledByName)}・${escapeText(fmtAt(r.handledAt))}</small>` : ''}
+                        ${r.note ? `<br><small>${escapeText(r.note)}</small>` : ''}</td>
+                    <td class="reward-actions">${r.status === 'pending' ? `
+                        <button class="small" data-action="fulfillReward" data-kind="${escapeAttr(r.kind)}" data-id="${escapeAttr(r.id)}">已發放</button>
+                        ${r.kind === 'exchange' ? `<button class="small danger-btn" data-action="cancelReward" data-kind="exchange" data-id="${escapeAttr(r.id)}" data-name="${escapeAttr(r.item || '')}">取消並退幣</button>` : ''}` : ''}</td>
+                </tr>`).join('')}</tbody></table></div>`;
+}
+
+async function fulfillReward(el) {
+    el.disabled = true;
+    const d = await adminCall('PATCH', `/admin/rewards/${encodeURIComponent(el.dataset.kind)}/${encodeURIComponent(el.dataset.id)}`, { action: 'fulfill' });
+    if (d) await loadAdminRewards(); else el.disabled = false;
+}
+
+async function cancelReward(el) {
+    if (!confirm(`確定取消「${el.dataset.name}」？會退回這筆的 ESG 幣並補回庫存。`)) return;
+    el.disabled = true;
+    const d = await adminCall('PATCH', `/admin/rewards/exchange/${encodeURIComponent(el.dataset.id)}`, { action: 'cancel' });
+    if (d) await loadAdminRewards(); else el.disabled = false;
+}
+
+// ── 公告：發布範圍從全系統到個人，可選含不含家長 ───────────────────
+
+async function loadAdminNotices() {
+    await ensureClassList();
+    const grades = [...new Set(adminState.classes.map((c) => String(c.grade || '')).filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true }));
+    const g = $id('noticeGrade');
+    if (g) g.innerHTML = grades.map((x) => opt(x, `${x} 年級`)).join('');
+    const c = $id('noticeClass');
+    if (c) c.innerHTML = adminState.classes.map((x) => opt(x.classId, x.label)).join('');
+    syncNoticeScope();
+    const box = $id('adminNoticeList');
+    if (!box) return;
+    const d = await adminCall('GET', '/admin/notices', null, { quiet: true });
+    if (!d) { box.innerHTML = '<p>載入失敗</p>'; return; }
+    box.innerHTML = d.notices.length ? d.notices.map((n) => `
+        <article class="notice-item admin-notice">
+            <p class="notice-meta">${escapeText(fmtAt(n.createdAt))}・發給 ${escapeText(n.scopeLabel)}${n.createdByName ? `・${escapeText(n.createdByName)}` : ''}${n.kind === 'personal' ? '・個人通知' : ''}</p>
+            <h4>${escapeText(n.title)}</h4>
+            <p class="notice-body">${escapeText(n.body)}</p>
+        </article>`).join('') : '<p class="empty-state">還沒有發布過公告</p>';
+}
+
+/** 範圍是年級、班級、個人時，才顯示對應的選單。 */
+function syncNoticeScope() {
+    const t = ($id('noticeScope') || {}).value;
+    [['noticeGrade', 'grade'], ['noticeClass', 'class'], ['noticeAccount', 'user']].forEach(([id, type]) => {
+        const el = $id(id);
+        if (el) el.classList.toggle('hidden', t !== type);
+    });
+}
+
+async function publishNotice() {
+    const title = ($id('noticeTitleInput').value || '').trim();
+    const body = ($id('noticeBodyInput').value || '').trim();
+    const type = $id('noticeScope').value;
+    const includeParents = $id('noticeParents').checked;
+    const result = $id('noticePublishResult');
+    const say = (ok, msg) => { if (result) { result.className = 'verify-result ' + (ok ? 'ok' : 'error'); result.textContent = (ok ? '✅ ' : '⚠️ ') + msg; } };
+    if (!title || !body) return say(false, '請填寫標題與內容');
+    const scope = { type };
+    let label = '全系統';
+    if (type === 'grade') { scope.grade = $id('noticeGrade').value; label = `${scope.grade} 年級`; }
+    if (type === 'class') { scope.classId = $id('noticeClass').value; label = ($id('noticeClass').selectedOptions[0] || {}).textContent || scope.classId; }
+    if (type === 'user') {
+        scope.account = ($id('noticeAccount').value || '').trim();
+        if (!scope.account) return say(false, '請填寫要通知的帳號');
+        label = scope.account;
+    }
+    if (!confirm(`確定發布給「${label}${includeParents ? '（含家長）' : ''}」？發出後收件人馬上看得到。`)) return;
+    const d = await adminCall('POST', '/admin/notices', { title, body, scope, includeParents }, { quiet: true });
+    if (!d) return say(false, '發布失敗');
+    say(true, d.message);
+    $id('noticeTitleInput').value = '';
+    $id('noticeBodyInput').value = '';
+    await loadAdminNotices();
+}
+
+// ── 系統問題回報：標記處理階段 ──────────────────────────────────────
+
+async function loadAdminReports() {
+    const box = $id('adminReportList');
+    if (!box) return;
+    const filter = ($id('reportFilter') || {}).value || 'open';
+    box.innerHTML = '<p>載入中...</p>';
+    const d = await adminCall('GET', `/admin/reports?status=${encodeURIComponent(filter)}`, null, { quiet: true });
+    if (!d) { box.innerHTML = '<p>載入失敗</p>'; return; }
+    const counts = Object.entries(d.statuses).map(([k, v]) => `${v} ${d.counts[k] || 0}`).join('・');
+    const statusOptions = (cur) => Object.entries(d.statuses).map(([k, v]) => opt(k, v, k === cur)).join('');
+    box.innerHTML = `<p class="field-hint">${escapeText(counts)}</p>` + (d.reports.length ? d.reports.map((r) => `
+        <article class="report-card">
+            <p class="notice-meta"><span class="status-chip st-${escapeAttr(r.status)}">${escapeText(r.statusLabel)}</span>
+                ${escapeText(fmtAt(r.createdAt))}・${escapeText(r.reporter.displayName)}${r.reporter.account ? `（${escapeText(r.reporter.account)}）` : ''}
+                ・${escapeText(ROLE_LABEL[r.reporter.role] || r.reporter.role)}${r.reporter.classLabel ? `・${escapeText(r.reporter.classLabel)}` : ''}
+                ${r.page ? `・在「${escapeText(r.page)}」` : ''}</p>
+            <p class="report-text">${escapeText(r.body)}</p>
+            <details class="report-history"><summary>處理歷程（${r.history.length}）</summary>
+                <ul>${r.history.map((h) => `<li>${escapeText(fmtAt(h.at))}　${escapeText(h.statusLabel)}${h.byName ? `　${escapeText(h.byName)}` : ''}${h.note ? `：${escapeText(h.note)}` : ''}</li>`).join('')}</ul>
+                ${r.userAgent ? `<p class="field-hint">裝置：${escapeText(r.userAgent)}</p>` : ''}
+            </details>
+            <div class="inline-form report-update">
+                <select id="reportStatus-${escapeAttr(r.id)}" aria-label="處理階段">${statusOptions(r.status)}</select>
+                <input type="text" id="reportNote-${escapeAttr(r.id)}" maxlength="500" placeholder="說明（回報的人看得到，選填）">
+                <button class="small" data-action="updateReport" data-id="${escapeAttr(r.id)}">更新</button>
+            </div>
+        </article>`).join('') : '<p class="empty-state">沒有符合的回報</p>');
+}
+
+async function updateReport(el) {
+    const id = el.dataset.id;
+    const status = $id(`reportStatus-${id}`).value;
+    const note = ($id(`reportNote-${id}`).value || '').trim();
+    el.disabled = true;
+    const d = await adminCall('PATCH', `/admin/reports/${encodeURIComponent(id)}`, { status, note });
+    if (d) await loadAdminReports(); else el.disabled = false;
+}
+
 Object.assign(ACTION_HANDLERS, {
     adminTab: (el) => adminTab(el),
+    loadAdminRewards: (el) => loadAdminRewards(el),
+    fulfillReward: (el) => fulfillReward(el),
+    cancelReward: (el) => cancelReward(el),
+    syncNoticeScope: () => syncNoticeScope(),
+    publishNotice: () => publishNotice(),
+    loadAdminReports: () => loadAdminReports(),
+    updateReport: (el) => updateReport(el),
     openClassFromOverview: (el) => openClassFromOverview(el),
     selectClass: (el) => selectClass(el),
     filterClassPicker: () => filterClassPicker(),

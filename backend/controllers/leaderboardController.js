@@ -42,7 +42,8 @@ async function earnedSince(since) {
     const t = d.data();
     const amount = Number(t.amount || 0);
     // 對帳補登只是讓總帳與餘額一致，不是這段期間「賺到」的
-    if (amount <= 0 || t.refType === 'reconcile') return;
+    // 對帳補登、取消兌換的退幣都不是「賺到」的；扣幣（負數）也不算
+    if (amount <= 0 || t.refType === 'reconcile' || t.refType === 'exchange_refund') return;
     const cur = agg.get(t.ownerId) || { ESG: 0, bySource: {} };
     cur.ESG += amount;
     if (t.source && COIN_SOURCES[t.source]) cur.bySource[t.source] = (cur.bySource[t.source] || 0) + amount;

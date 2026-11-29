@@ -3824,3 +3824,67 @@ html{
 
 /* 手機上標題只留「零廚餘」，不要擠成兩行 */
 @media (max-width:600px){ .brand-long{ display:none; } }
+
+/* ── 系統公告：鈴鐺上的綠點（有未讀） ─────────────────────────── */
+.app-bar .notice-btn{ position:relative; font-size:17px; }
+.notice-dot{
+    position:absolute;
+    top:3px; right:3px;
+    width:10px; height:10px;
+    border-radius:50%;
+    background:#2ecc71;
+    box-shadow:0 0 0 2px #2e7d32;
+}
+.notice-dot.hidden{ display:none; }
+.notice-title{ margin:0 40px 12px 0; font-size:22px; color:var(--ink); }
+.notice-list{ display:flex; flex-direction:column; gap:10px; }
+.notice-item{
+    padding:12px 14px;
+    border:1px solid var(--line);
+    border-radius:var(--radius-sm);
+    background:#fff;
+}
+.notice-item.unread{ border-color:#2ecc71; background:#f1fbf4; }
+.notice-item h4{ margin:2px 0 4px; font-size:16px; color:var(--ink); }
+.notice-meta{ margin:0; font-size:12px; color:var(--muted); display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+.notice-body{ margin:0; font-size:14px; color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere; }
+.notice-new{ padding:0 7px; border-radius:999px; background:#2ecc71; color:#fff; font-weight:bold; font-size:11px; }
+.notice-kind{ padding:0 7px; border-radius:999px; background:#e3f0fd; color:#1565c0; font-size:11px; }
+.admin-notice{ margin-bottom:8px; }
+
+/* 系統問題回報（公告面板最下面） */
+.report-box{ margin-top:18px; }
+.report-box textarea{ width:100%; }
+.report-actions{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:6px; }
+.report-actions button{ margin:0; }
+.my-reports h5{ margin:12px 0 6px; font-size:14px; color:var(--ink); }
+.my-report{ padding:8px 0; border-top:1px solid var(--line); }
+.my-report p{ margin:2px 0; }
+.report-text{ white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; color:var(--ink); }
+.report-card{ padding:12px 14px; margin-bottom:10px; border:1px solid var(--line); border-radius:var(--radius-sm); background:#fff; }
+.report-history summary{ cursor:pointer; font-size:13px; color:var(--muted); }
+.report-history ul{ margin:6px 0; padding-left:18px; font-size:13px; }
+.report-update{ display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.report-update input{ flex:1 1 200px; min-width:0; }
+
+/* 狀態標籤（回報的處理階段、獎品的領取狀態） */
+.status-chip{ display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:bold; white-space:nowrap; background:#eef3f0; color:#5f6b64; }
+.status-chip.st-new, .status-chip.st-pending{ background:#fff4e5; color:#b45309; }
+.status-chip.st-in_progress{ background:#e3f0fd; color:#1565c0; }
+.status-chip.st-resolved, .status-chip.st-fulfilled{ background:#e8f5e9; color:#2e7d32; }
+.status-chip.st-wontfix, .status-chip.st-cancelled, .status-chip.st-legacy{ background:#f1f1f1; color:#6b6b6b; }
+
+/* 我的獎品（商城下方） */
+.my-rewards:empty{ display:none; }
+.my-rewards{ margin-top:18px; text-align:left; }
+.my-rewards h3{ display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:17px; color:var(--ink); }
+.pending-count{ padding:1px 9px; border-radius:999px; background:#fff4e5; color:#b45309; font-size:13px; }
+.reward-list{ list-style:none; margin:0; padding:0; }
+.reward-list li{ display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; padding:7px 0; border-bottom:1px solid var(--line); }
+.reward-name{ font-weight:bold; color:var(--ink); }
+.reward-actions{ white-space:nowrap; }
+.reward-actions button{ margin:2px; }
+.sync-actions .secondary-btn.active{ background:var(--brand); color:#fff; border-color:var(--brand); }
+
+/* 剩一半以上設成扣幣時，額度與結果用另一個顏色 */
+.tier-reward.minus, .plate-coins.minus{ color:var(--danger); }

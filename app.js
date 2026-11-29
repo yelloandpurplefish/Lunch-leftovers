@@ -76,7 +76,7 @@ async function refreshAll({ quiet = false } = {}) {
     await loadUserData();
     if (!currentUser) return;
     applyRoleView();
-    const tasks = [loadTodayMenu(), loadRoleData()];
+    const tasks = [loadTodayMenu(), loadRoleData(), loadNoticeBadge()];
     if (currentUser.role !== 'technician' && currentUser.role !== 'parent') tasks.push(loadLotteryAnnouncement());
     await Promise.all(tasks);
     lastFullRefreshAt = Date.now();
@@ -105,7 +105,7 @@ async function refreshLive() {
       await loadRoleData();
     } else {
       const role = currentUser.role;
-      const tasks = [];
+      const tasks = [loadNoticeBadge()];
       if (role === 'student') tasks.push(loadPlateToday());
       if (viewTags(currentUser).includes('lunch_leader')) tasks.push(loadRecordToday());
       if (role === 'teacher') tasks.push(loadClassPlates());
@@ -211,6 +211,13 @@ function clearUserContent() {
     if (parentCoins) parentCoins.textContent = '0';
     ['plateWho'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ''; });
     signInRewardNow = null;
+    ['noticeList', 'myReports', 'myRewards', 'reportResult'].forEach((id) => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
+    const reportBody = document.getElementById('reportBody');
+    if (reportBody) reportBody.value = '';
+    const dot = document.getElementById('noticeDot');
+    if (dot) dot.classList.add('hidden');
+    const drawer = document.getElementById('noticeDrawer');
+    if (drawer) drawer.classList.add('hidden');
     const tt = document.getElementById('trendToday');
     if (tt) tt.className = 'trend-today';
     resetStats();
@@ -784,6 +791,134 @@ async function loadCleanYesterday() {
 }
 
 // ============================================================
+// 系統公告（右上角 🔔，有未讀亮綠點）與系統問題回報
+// ============================================================
+//
+// 每分鐘自動更新時只問「有幾則未讀」（後端用 count，不把整串公告讀回來）；
+// 打開面板才讀公告內容，並把全部標成已讀。問題回報在面板最下面，管理員在「回報」分頁處理。
+
+const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+
+async function loadNoticeBadge() {
+    const dot = document.getElementById('noticeDot');
+    if (!dot || !currentUser) return;
+    try {
+        const d = await apiRequest('/notices/unread', 'GET');
+        dot.classList.toggle('hidden', !(d.success && d.unread > 0));
+        const btn = document.getElementById('noticeBtn');
+        if (btn) btn.setAttribute('aria-label', d.success && d.unread > 0 ? `系統公告（${d.unread} 則未讀）` : '系統公告');
+    } catch (error) { /* 綠點更新失敗不影響其他功能 */ }
+}
+
+async function openNotices() {
+    const drawer = document.getElementById('noticeDrawer');
+    const list = document.getElementById('noticeList');
+    if (!drawer || !list) return;
+    drawer.classList.remove('hidden');
+    document.body.classList.add('drawer-open');
+    list.innerHTML = '<p class="field-hint">載入中...</p>';
+    try {
+        const d = await apiRequest('/notices', 'GET');
+        if (!d.success) { list.innerHTML = `<p class="field-hint">${escapeText(d.message || '載入失敗')}</p>`; return; }
+        list.innerHTML = d.notices.length
+            ? d.notices.map((n) => `
+                <article class="notice-item${n.unread ? ' unread' : ''}">
+                    <p class="notice-meta">${n.unread ? '<span class="notice-new">新</span>' : ''}${n.kind === 'personal' ? '<span class="notice-kind">個人通知</span>' : ''}${escapeText(fmtTime(n.createdAt))}</p>
+                    <h4>${escapeText(n.title)}</h4>
+                    <p class="notice-body">${escapeText(n.body)}</p>
+                </article>`).join('')
+            : '<p class="field-hint">目前沒有公告</p>';
+        // 看過了：全部標成已讀，綠點熄掉
+        await apiRequest('/notices/seen', 'POST');
+        const dot = document.getElementById('noticeDot');
+        if (dot) dot.classList.add('hidden');
+    } catch (error) {
+        list.innerHTML = '<p class="field-hint">載入失敗</p>';
+    }
+    loadMyReports();
+}
+
+function closeNotices() {
+    const drawer = document.getElementById('noticeDrawer');
+    if (drawer) drawer.classList.add('hidden');
+    document.body.classList.remove('drawer-open');
+}
+document.addEventListener('keydown', (e) => {
+    const drawer = document.getElementById('noticeDrawer');
+    if (e.key === 'Escape' && drawer && !drawer.classList.contains('hidden')) closeNotices();
+});
+
+async function submitReport() {
+    const box = document.getElementById('reportBody');
+    const result = document.getElementById('reportResult');
+    const btn = document.getElementById('reportBtn');
+    const body = box ? box.value.trim() : '';
+    if (body.length < 5) {
+        if (result) { result.className = 'verify-result error'; result.textContent = '⚠️ 請描述遇到的問題（至少 5 個字）'; }
+        return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+        // 順便記下現在在哪個區塊，管理員比較好重現
+        const active = document.querySelector('#bottomNav button.active');
+        const role = currentUser ? (ROLE_LABEL[currentUser.role] || currentUser.role) : '';
+        const page = `${role}${active ? '／' + active.textContent.replace(/[^\p{L}\p{N}]/gu, '') : ''}`;
+        const d = await apiRequest('/reports', 'POST', { body, page });
+        if (result) {
+            result.className = 'verify-result ' + (d.success ? 'ok' : 'error');
+            result.textContent = (d.success ? '✅ ' : '⚠️ ') + (d.message || '');
+        }
+        if (d.success && box) { box.value = ''; const c = document.getElementById('reportCount'); if (c) c.textContent = '0'; }
+        await loadMyReports();
+    } catch (error) {
+        if (result) { result.className = 'verify-result error'; result.textContent = '送出失敗：' + (error.message || '請稍後再試'); }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function loadMyReports() {
+    const box = document.getElementById('myReports');
+    if (!box) return;
+    try {
+        const d = await apiRequest('/reports/mine', 'GET');
+        if (!d.success || !d.reports.length) { box.innerHTML = ''; return; }
+        box.innerHTML = '<h5>我回報過的問題</h5>' + d.reports.map((r) => `
+            <div class="my-report">
+                <p><span class="status-chip st-${escapeAttr(r.status)}">${escapeText(r.statusLabel)}</span>
+                   <span class="field-hint">${escapeText(fmtTime(r.createdAt))}</span></p>
+                <p class="report-text">${escapeText(r.body)}</p>
+                ${r.note ? `<p class="field-hint">管理員：${escapeText(r.note)}</p>` : ''}
+            </div>`).join('');
+    } catch (error) {
+        box.innerHTML = '';
+    }
+}
+
+// ============================================================
+// 我的獎品（兌換與抽獎）：待領取 → 已發放
+// ============================================================
+
+async function loadMyRewards() {
+    const box = document.getElementById('myRewards');
+    if (!box || !currentUser || currentUser.role !== 'student') return;
+    try {
+        const d = await apiRequest('/exchange/mine', 'GET');
+        if (!d.success || !d.rewards.length) { box.innerHTML = ''; return; }
+        box.innerHTML = `<h3>🎒 我的獎品${d.pending ? `<span class="pending-count">待領取 ${d.pending}</span>` : ''}</h3>`
+            + '<ul class="reward-list">' + d.rewards.map((r) => `
+                <li>
+                    <span class="status-chip st-${escapeAttr(r.status)}">${escapeText(r.statusLabel)}</span>
+                    <span class="reward-name">${escapeText(r.item || '')}</span>
+                    <span class="field-hint">${escapeText(r.kindLabel)}・${escapeText(fmtTime(r.at))}</span>
+                </li>`).join('') + '</ul>'
+            + (d.pending ? '<p class="field-hint">待領取的獎品請找老師或管理員領取。</p>' : '');
+    } catch (error) {
+        box.innerHTML = '';
+    }
+}
+
+// ============================================================
 // 班際排行榜（全校）
 // ============================================================
 //
@@ -1126,6 +1261,16 @@ function applyShopState(enabled, reason) {
     });
 }
 
+/** 抽獎有自己的開關：關閉時抽獎鈕停用並寫出原因（兌換照常）。 */
+let lotteryClosedText = null;
+function applyLotteryState(enabled, reason) {
+    lotteryClosedText = enabled === false ? (reason || '抽獎暫停中') : null;
+    document.querySelectorAll('[data-action="openLottery"], [data-action="spinLottery"]').forEach((b) => {
+        b.disabled = enabled === false;
+        b.title = enabled === false ? lotteryClosedText : '';
+    });
+}
+
 // ── 管理員：商城開關 ──────────────────────────────────────────
 async function loadShopState() {
     const toggle = document.getElementById('shopToggle');
@@ -1134,6 +1279,7 @@ async function loadShopState() {
         const data = await apiRequest('/admin/shop', 'GET');
         if (!data.success) return;
         renderShopAdmin(data.shop || {});
+        renderLotteryAdmin(data.lottery || {});
     } catch (error) {
         const meta = document.getElementById('shopToggleMeta');
         if (meta) meta.textContent = '讀取失敗：' + (error.message || '請稍後再試');
@@ -1158,6 +1304,38 @@ function renderShopAdmin(shop) {
         }
         if (shop.updatedBy) bits.push('最後變更：' + shop.updatedBy);
         meta.textContent = bits.join('　·　');
+    }
+}
+
+function renderLotteryAdmin(st) {
+    const toggle = document.getElementById('lotteryToggle');
+    const msg = document.getElementById('lotteryMessage');
+    const meta = document.getElementById('lotteryToggleMeta');
+    if (!toggle) return;
+    toggle.checked = st.adminEnabled !== false;
+    if (msg && st.message) msg.value = st.message;
+    if (meta) {
+        const bits = [st.enabled ? '目前狀態：開放中' : '目前狀態：已暫停'];
+        if (st.lockedByEnv) bits.push('⚠️ 這個環境的 LOTTERY_ENABLED=false，面板打開也不會生效');
+        if (st.updatedBy) bits.push('最後變更：' + st.updatedBy);
+        meta.textContent = bits.join('　·　');
+    }
+}
+
+async function saveLotteryState() {
+    const toggle = document.getElementById('lotteryToggle');
+    const msg = document.getElementById('lotteryMessage');
+    const result = document.getElementById('lotteryToggleResult');
+    if (!toggle) return;
+    try {
+        const data = await apiRequest('/admin/lottery', 'PUT', { enabled: toggle.checked, message: msg ? msg.value : '' });
+        if (result) {
+            result.className = 'verify-result ' + (data.success ? 'ok' : 'error');
+            result.textContent = (data.success ? '✅ ' : '⚠️ ') + (data.message || '');
+        }
+        if (data.lottery) renderLotteryAdmin(data.lottery);
+    } catch (error) {
+        if (result) { result.className = 'verify-result error'; result.textContent = '儲存失敗：' + (error.message || '請稍後再試'); }
     }
 }
 
@@ -1848,6 +2026,7 @@ async function loadShopItems() {
         if (!data.success || !data.items || data.items.length === 0) {
             container.innerHTML = '<p>目前沒有可兌換的商品</p>';
             applyShopState(data.shopEnabled, data.shopClosedReason);
+            applyLotteryState(data.lotteryEnabled, data.lotteryClosedReason);
             return;
         }
 
@@ -1868,6 +2047,7 @@ async function loadShopItems() {
         }).join('');
 
         applyShopState(data.shopEnabled, data.shopClosedReason);
+        applyLotteryState(data.lotteryEnabled, data.lotteryClosedReason);
     } catch (error) {
         console.error('載入商城失敗:', error);
         const container = document.getElementById('shopList');
@@ -1910,8 +2090,8 @@ async function buyItem(el){
                 esgCoin = data.remainingCoin;
             }
             updateUI();
-            await loadShopItems();
-            toast("🎉 成功兌換：" + name);
+            await Promise.all([loadShopItems(), loadMyRewards()]);
+            toast("🎉 成功兌換：" + name + "（到「我的獎品」看領取狀態）");
         } else {
             toast(data.message || '兌換失敗');
             // 可能是剛剛被管理員關了商城：重抓一次就會顯示關閉提示並禁用按鈕
@@ -2063,6 +2243,7 @@ function skipIntro() {
 }
 
 function openLottery(){
+    if (lotteryClosedText) { toast('🚧 ' + lotteryClosedText); return; }
     document.getElementById("lotteryModal").style.display = "block";
     document.getElementById("lotteryResult").innerHTML = "";
     const effectsDiv = document.getElementById("lotteryEffects");
@@ -2154,6 +2335,7 @@ async function spinLottery(){
         // 同步 ESG 餘額（僅扣除抽獎成本，不返還獎品價值）
         esgCoin = data.remainingCoin;
         updateUI();
+        loadMyRewards();
 
     } catch (error) {
         console.error('抽獎失敗:', error);
@@ -2377,7 +2559,7 @@ async function loadRoleData() {
     if (role === 'admin') tasks.push(refreshAdminActive(), loadDevices());
     if (role === 'teacher') tasks.push(loadClassPlates());
     if (isLeader) tasks.push(loadRecordToday().then(() => loadWeighQueue()));
-    if (role === 'student') tasks.push(loadPlateToday(), loadShopItems(), loadMyRank(), loadCleanYesterday());
+    if (role === 'student') tasks.push(loadPlateToday(), loadShopItems(), loadMyRank(), loadCleanYesterday(), loadMyRewards());
     await Promise.all(tasks);
 }
 
@@ -2579,6 +2761,12 @@ async function loadPlateToday() {
     }
 }
 
+/** 幣數帶正負號（剩一半以上可以設成扣幣）。 */
+function signedCoins(n) {
+    const v = Number(n) || 0;
+    return v < 0 ? `−${-v}` : `+${v}`;          // 0 照舊顯示 +0
+}
+
 /** 四級與各自的 ESG 幣，拍之前就看得到規則。 */
 function renderPlateTiers(tiers) {
     const box = document.getElementById('plateTiers');
@@ -2587,7 +2775,7 @@ function renderPlateTiers(tiers) {
         <div class="tier tier-${escapeAttr(t.level)}">
             <span class="tier-label">${escapeText(t.label)}</span>
             <span class="tier-range">${t.minPct}–${t.maxPct}%</span>
-            <span class="tier-reward">+${t.reward}</span>
+            <span class="tier-reward ${t.reward < 0 ? 'minus' : ''}">${signedCoins(t.reward)}</span>
         </div>`).join('');
 }
 
@@ -2651,7 +2839,7 @@ function plateFeedbackHtml(scan) {
     return `
         <div class="plate-feedback ${escapeAttr(f.level || '')}">
             <p class="plate-title">${escapeText(f.title || '')}
-                ${scan.coinsAwarded ? `<span class="plate-coins">ESG +${scan.coinsAwarded}</span>` : ''}</p>
+                ${scan.coinsAwarded ? `<span class="plate-coins ${scan.coinsAwarded < 0 ? 'minus' : ''}">ESG ${signedCoins(scan.coinsAwarded)}</span>` : ''}</p>
             <p>${escapeText(f.message || '')}</p>
             <p class="field-hint">剩約 ${scan.leftoverPct}%（${escapeText(scan.label || '')}）
                 ${scan.source === 'admin' ? '　管理員已更正' : ''}
@@ -2883,7 +3071,7 @@ async function loadChildStatus() {
         const p = data.todayPlate;
         const state = p
             ? `<span class="badge badge-${escapeAttr(p.level)}">${escapeText(p.label)}</span>　剩約 ${p.leftoverPct}%`
-                + (p.coinsAwarded ? `，得到 ESG +${p.coinsAwarded}` : '')
+                + (p.coinsAwarded > 0 ? `，得到 ESG +${p.coinsAwarded}` : p.coinsAwarded < 0 ? `，扣了 ESG ${-p.coinsAwarded}` : '')
             : '<span class="status-pending">⏳ 孩子今天還沒拍餐盤</span>';
         const s = data.stats || {};
 
@@ -3492,6 +3680,10 @@ const ACTION_HANDLERS = {
     selectStatClass: (el) => selectStatClass(el),
     setStatGrade: (el) => setStatGrade(el),
     dismissAnnouncement: () => dismissAnnouncement(),
+    openNotices: () => openNotices(),
+    closeNotices: () => closeNotices(),
+    submitReport: () => submitReport(),
+    saveLotteryState: () => saveLotteryState(),
     // 個人英雄榜、班際排行
     loadHeroBoard: () => loadHeroBoard(),
     loadClassBoard: () => loadClassBoard(),
@@ -3537,6 +3729,7 @@ document.addEventListener('input', (event) => {
     const COUNTERS = {
         parentComment: 'parentCommentCount',
         surveyReason: 'surveyReasonCount',
+        reportBody: 'reportCount',
     };
     const counterId = COUNTERS[event.target && event.target.id];
     if (!counterId) return;

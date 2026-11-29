@@ -140,8 +140,8 @@ const scanPlate = async (req, res) => {
     const scan = plates.present(saved.id, saved.data());
     return res.status(200).json({
       success: true,
-      message: written.coinsAwarded > 0
-        ? `${scan.feedback.title}　ESG 幣 +${written.coinsAwarded}`
+      message: written.coinsAwarded !== 0
+        ? `${scan.feedback.title}　ESG 幣 ${written.coinsAwarded > 0 ? '+' : '−'}${Math.abs(written.coinsAwarded)}`
         : scan.feedback.title,
       scan,
       model: plateModel.modelStatus(),

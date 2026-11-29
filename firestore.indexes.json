@@ -245,6 +245,21 @@
           "order": "DESCENDING"
         }
       ]
+    },
+    {
+      "//": "系統公告：我收得到的公告，新的在前（audienceKeys array-contains-any + createdAt）",
+      "collectionGroup": "notices",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "audienceKeys",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "DESCENDING"
+        }
+      ]
     }
   ],
   "fieldOverrides": []
