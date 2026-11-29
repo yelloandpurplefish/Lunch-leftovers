@@ -109,7 +109,7 @@ async function refreshLive() {
       if (role === 'student') tasks.push(loadPlateToday());
       if (viewTags(currentUser).includes('lunch_leader')) tasks.push(loadRecordToday());
       if (role === 'teacher') tasks.push(loadClassPlates());
-      if (role === 'parent') tasks.push(loadChildStatus());
+      if (role === 'parent') tasks.push(loadChildStatus(), loadPlateToday());
       if (role === 'admin' && typeof refreshAdminLive === 'function') tasks.push(refreshAdminLive());
       await Promise.allSettled(tasks);
     }
@@ -205,6 +205,12 @@ function clearUserContent() {
     ['esgcoin'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = '0'; });
     const rank = document.getElementById('myRank');
     if (rank) { rank.textContent = '—'; rank.title = '本週全校'; }
+    const classRank = document.getElementById('myClassRank');
+    if (classRank) { classRank.textContent = '—'; classRank.title = '本週本班'; }
+    const parentCoins = document.getElementById('myParentCoins');
+    if (parentCoins) parentCoins.textContent = '0';
+    ['plateWho'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ''; });
+    signInRewardNow = null;
     const tt = document.getElementById('trendToday');
     if (tt) tt.className = 'trend-today';
     resetStats();
@@ -217,7 +223,7 @@ function clearUserContent() {
     if (banner) banner.classList.add('hidden');
     dismissedAnnouncement = null;         // 下一個登入的人還是要看得到公告
     const signIn = document.getElementById('parentSignInBtn');
-    if (signIn) { signIn.disabled = false; signIn.textContent = '今日簽到（孩子 +1 ESG）'; }
+    if (signIn) { signIn.disabled = false; signIn.textContent = signInLabel(); }
 }
 
 /** 右下角的短暫提示，取代會擋住畫面的 alert。ok 沒給時由訊息內容判斷。 */
@@ -580,7 +586,7 @@ function renderTodayMenu(data) {
                 ${d.portionG ? `<span class="menu-portion">${d.portionG} g</span>` : ''}
             </li>`).join('')
         + '</ul>'
-        + (advised ? `<p class="field-hint menu-serving-hint">依${intake.forName ? escapeText(intake.forName) + ' 的' : '你的'}體位（${escapeText(intake.category)}）建議打菜：`
+        + (advised ? `<p class="field-hint menu-serving-hint">依${intake.forName ? ' ' + escapeText(intake.forName) + ' 的' : '你的'}體位（${escapeText(intake.category)}）建議打菜：`
             + `主食${more ? '多' : '少'}打 1/8 匙，其他菜${more ? '多' : '少'}打 1/4 匙。</p>` : '')
         + (data.note ? '<p class="field-hint">' + escapeText(data.note) + '</p>' : '');
 }
@@ -624,9 +630,7 @@ function renderIntake(intake) {
         </p>` : ''}
         <p class="field-hint">
             ${who} BMI ${intake.bmi}
-            ${intake.source === 'table'
-                ? `（依 ${intake.age} 歲${intake.gender === 'female' ? '女' : '男'}生的建議值判定）`
-                : '（查無年齡或性別，使用全校共用界線估算）'}
+            ${Array.isArray(intake.cutoffs) ? `<span class="bmi-range">（正常範圍 ${intake.cutoffs[0]}–${intake.cutoffs[1]}）</span>` : ''}
         </p>
         <p class="field-hint">這是<strong>一餐</strong>的建議量，不是一整天。</p>`;
 }
@@ -694,27 +698,25 @@ async function loadHeroBoard() {
     const mineBox = document.getElementById('heroMine');
 
     try {
+        // 顯示前幾名由管理員面板決定（leaderboard.size），這裡不帶 limit
         const data = await apiRequest(`/leaderboard?period=${period}&within=${within}`, 'GET');
         if (!data.success) {
-            tbody.innerHTML = '<tr><td colspan="4">載入失敗</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="3">載入失敗</td></tr>';
             return;
         }
         if (!data.rows.length) {
-            tbody.innerHTML = '<tr><td colspan="4">這段期間還沒有人獲得幣</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="3">這段期間還沒有人獲得幣</td></tr>';
             if (mineBox) mineBox.innerHTML = '';
             return;
         }
 
+        // 跟班際排行同一種表格：名次、姓名（班級小字）、ESG 幣靠右
         const medal = (r) => (r === 1 ? '🥇' : r === 2 ? '🥈' : r === 3 ? '🥉' : r);
-        const names = data.sources || {};
-        const sources = (s) => Object.entries(s)
-            .filter(([, n]) => n > 0).map(([k, n]) => `${escapeText(names[k] || k)} ${n}`).join('、') || '—';
         tbody.innerHTML = data.rows.map((r) => `
             <tr class="${r.me ? 'my-rank-row' : ''}">
                 <td>${medal(r.rank)}</td>
                 <td>${escapeText(r.displayName)}${classText(r) ? `<small>　${escapeText(classText(r))}</small>` : ''}</td>
-                <td>${r.ESG}</td>
-                <td><small>${sources(r.bySource || {})}</small></td>
+                <td class="num">${r.ESG}</td>
             </tr>
         `).join('');
 
@@ -725,27 +727,34 @@ async function loadHeroBoard() {
                 : '<p class="field-hint">你這段期間還沒有獲得幣，先把自己那份吃完吧。</p>';
         }
     } catch (error) {
-        tbody.innerHTML = '<tr><td colspan="4">載入失敗</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="3">載入失敗</td></tr>';
     }
 }
 
 /**
- * 首頁「我的排名 名次/總人數」：固定看本週、全校，跟英雄榜同一個算法（獲得的幣，花掉不掉名次）。
- * 總人數是全校在籍學生；這週還沒拿到幣的人不在榜上，名次顯示「—」。
+ * 首頁 ESG 幣列的班排、校排（名次/總人數）與本週家長簽到給的幣。
+ * 跟英雄榜同一個算法（本週獲得的幣，花掉不掉名次）；總人數是全班／全校在籍學生，
+ * 這週還沒拿到幣的人不在榜上，名次顯示「—」。
  */
 async function loadMyRank() {
-    const el = document.getElementById('myRank');
-    if (!el || !currentUser || currentUser.role !== 'student') return;
+    const school = document.getElementById('myRank');
+    const klass = document.getElementById('myClassRank');
+    const parent = document.getElementById('myParentCoins');
+    if (!school || !currentUser || currentUser.role !== 'student') return;
+    const show = (el, r, where) => {
+        if (!el) return;
+        el.innerHTML = `${r.rank || '—'}<small>/${r.population}</small>`;
+        el.title = r.rank ? `本週${where}第 ${r.rank} 名，共 ${r.population} 人` : `本週還沒有獲得幣，${where}共 ${r.population} 人`;
+    };
     try {
-        const data = await apiRequest('/leaderboard?period=week&within=school&limit=1', 'GET');
-        if (!data.success) { el.textContent = '—'; return; }
-        const total = data.population || data.total || 0;
-        el.innerHTML = `${data.me ? data.me.rank : '—'}<small>/${total}</small>`;
-        el.title = data.me
-            ? `本週全校第 ${data.me.rank} 名，全校共 ${total} 人`
-            : `本週還沒有獲得幣，全校共 ${total} 人`;
+        const data = await apiRequest('/leaderboard/me?period=week', 'GET');
+        if (!data.success) { school.textContent = '—'; if (klass) klass.textContent = '—'; return; }
+        show(school, data.school, '全校');
+        show(klass, data.class, '本班');
+        if (parent) parent.textContent = `+${data.parentSignIn || 0}`;
     } catch (error) {
-        el.textContent = '—';
+        school.textContent = '—';
+        if (klass) klass.textContent = '—';
     }
 }
 
@@ -759,7 +768,7 @@ async function loadCleanYesterday() {
     try {
         const d = await apiRequest('/stats/clean-yesterday', 'GET');
         if (!d.success) { box.innerHTML = ''; return; }
-        if (!d.date) { box.innerHTML = '<span class="pcy-title">最近 7 天沒有人拍餐盤</span>'; return; }
+        if (!d.date) { box.innerHTML = '<span class="pcy-title">昨日光盤率：還沒有紀錄</span>'; return; }
         const when = d.isYesterday ? '昨日' : d.date.slice(5).replace('-', '/') + ' ';
         const pct = (v) => (v === null ? '—' : `${v}%`);
         box.innerHTML = `<span class="pcy-title">${when}光盤率</span>`
@@ -1694,6 +1703,8 @@ const RULE_LABELS = {
     'intake.adjustKcal': ['過重往下／過輕往上調整', 'kcal'],
     'intake.fallbackUnderweightBmi': ['查無年齡性別時的過輕界線', 'BMI'],
     'intake.fallbackOverweightBmi': ['查無年齡性別時的過重界線', 'BMI'],
+    'parent.signInReward': ['家長每日簽到，孩子得到', 'ESG'],
+    'leaderboard.size': ['個人英雄榜顯示前幾名', '人'],
 };
 
 function ruleInput(path, value, def) {
@@ -1755,7 +1766,7 @@ async function loadCoinRules() {
 
 async function saveCoinRules() {
     const result = document.getElementById('coinRulesResult');
-    if (!confirm('確定儲存？之後的餐盤結果就用新的額度（已發出的幣不會重算）。')) return;
+    if (!confirm('確定儲存？之後的餐盤結果與家長簽到就用新的額度（已發出的幣不會重算）。')) return;
     try {
         const data = await apiRequest('/admin/coin-rules', 'PUT',
             { values: collectCoinRules() });
@@ -1969,7 +1980,7 @@ async function parentSignIn() {
             result.textContent = (data.success ? '✅ ' : '⚠️ ') + (data.message || '');
         }
         if (btn) {
-            btn.textContent = data.success ? '今天已簽到 ✅' : '今日簽到（孩子 +1 ESG）';
+            btn.textContent = data.success ? '今天已簽到 ✅' : signInLabel();
             btn.disabled = Boolean(data.success);
         }
         // 成功後鎖住評論欄位，但保留內容——家長要看得到自己今天寫了什麼
@@ -1983,8 +1994,14 @@ async function parentSignIn() {
             result.className = 'verify-result error';
             result.textContent = '簽到失敗：' + (error.message || '請稍後再試');
         }
-        if (btn) { btn.disabled = false; btn.textContent = '今日簽到（孩子 +1 ESG）'; }
+        if (btn) { btn.disabled = false; btn.textContent = signInLabel(); }
     }
+}
+
+/** 家長簽到給幾個幣由管理員面板決定，按鈕上的數字跟著後端回傳的值。 */
+let signInRewardNow = null;
+function signInLabel() {
+    return signInRewardNow > 0 ? `今日簽到（孩子 +${signInRewardNow} ESG）` : '今日簽到';
 }
 
 /**
@@ -2218,9 +2235,9 @@ function applyRoleView() {
     // 每個區塊由誰看得到。未登入時沒有任何標籤，全部都會被關掉。
     // 管理員不再看午餐長／老師專區：任何班的稱重與餐盤都在管理員專區的「班級」裡操作。
     const panels = [
-        ['home', ['student', 'teacher', 'admin']],
+        ['home', ['student', 'teacher', 'admin', 'parent']],
         ['balanceStrip', ['student']],
-        ['plateCard', ['student']],
+        ['plateCard', ['student', 'parent']],
         ['ranking', ['student', 'teacher', 'admin']],
         ['classRanking', ['student', 'teacher', 'admin']],
         ['trend', ['student', 'teacher', 'admin']],
@@ -2277,7 +2294,8 @@ const ROLE_PANEL_ORDER = {
     teacher: ['teacher', 'home', 'supportTaskCard', 'ranking', 'classRanking', 'trend', 'carbon', 'cleanRate'],
     // 學生：看自己的幣與午餐狀況，然後才是兌換
     student: ['home', 'supportTaskCard', 'shop', 'ranking', 'classRanking', 'trend', 'carbon', 'cleanRate', 'survey'],
-    parent: ['parentZone'],
+    // 家長：先簽到，再看今日菜單與孩子的今日午餐（只能看）
+    parent: ['parentZone', 'home'],
     technician: ['techZone'],
     admin: ['adminZone', 'techZone', 'home', 'supportTaskCard', 'ranking', 'classRanking', 'trend', 'carbon', 'cleanRate'],
 };
@@ -2315,7 +2333,7 @@ async function loadRoleData() {
     const isLeader = viewTags(currentUser).includes('lunch_leader');
 
     // 各區塊互不相依，一起載入：原本一個等一個，登入後要好幾秒才全部出來
-    if (role === 'parent') return loadChildStatus();
+    if (role === 'parent') return Promise.all([loadChildStatus(), loadPlateToday(), loadCleanYesterday()]);
     if (role === 'technician') return loadDevices();   // 技術員只管硬體，不載入學生相關資料
 
     const tasks = [loadSupportDishes(), loadHeroBoard(), loadClassBoard(), loadStats()];
@@ -2517,6 +2535,7 @@ async function loadPlateToday() {
         }
         renderPlateTiers(data.tiers || []);
         renderPlateRecent(data.stats);
+        renderPlateViewer(data);
         renderPlate(data.scan, data);
     } catch (error) {
         box.innerHTML = '<p class="field-hint">載入失敗</p>';
@@ -2543,10 +2562,28 @@ function renderPlateRecent(stats) {
         : '';
 }
 
+/** 家長看的是孩子的結果：標題加上孩子名字、說明改寫、拍照鍵拿掉（只能看）。 */
+function renderPlateViewer(data) {
+    const parent = Boolean(currentUser && currentUser.role === 'parent');
+    const who = document.getElementById('plateWho');
+    const hint = document.getElementById('plateHint');
+    const btn = document.getElementById('plateBtn');
+    if (who) who.textContent = parent && data.forChild ? `・${data.forChild}` : '';
+    if (btn) btn.classList.toggle('hidden', parent);
+    if (hint && parent) {
+        hint.textContent = '孩子吃完後拍自己的餐盤，系統判斷剩多少並發 ESG 幣。這裡只顯示結果；結果有誤請找管理員更正。';
+    }
+}
+
 function renderPlate(scan, ctx) {
     const box = document.getElementById('plateResult');
     const btn = document.getElementById('plateBtn');
     if (!box) return;
+    if (currentUser && currentUser.role === 'parent') {
+        box.innerHTML = scan ? plateFeedbackHtml(scan)
+            : `<p class="field-hint">${ctx.served ? '⏳ 孩子今天還沒拍餐盤' : '今天沒有供餐'}</p>`;
+        return;
+    }
     plateState = {
         served: Boolean(ctx.served),
         ready: Boolean(ctx.model && ctx.model.ready),
@@ -2568,8 +2605,13 @@ function renderPlate(scan, ctx) {
         return;
     }
 
+    box.innerHTML = plateFeedbackHtml(scan);
+}
+
+/** 餐盤結果的回饋框（學生與家長共用）。 */
+function plateFeedbackHtml(scan) {
     const f = scan.feedback || {};
-    box.innerHTML = `
+    return `
         <div class="plate-feedback ${escapeAttr(f.level || '')}">
             <p class="plate-title">${escapeText(f.title || '')}
                 ${scan.coinsAwarded ? `<span class="plate-coins">ESG +${scan.coinsAwarded}</span>` : ''}</p>
@@ -2815,10 +2857,13 @@ async function loadChildStatus() {
             <p class="field-hint">近 ${s.days || 7} 天拍了 ${s.scannedDays || 0} 天，光盤 ${s.cleanDays || 0} 天</p>
             ${data.classDishesToday.length ? `<p class="field-hint">今天全班剩餘：${data.classDishesToday.map((d) => `${escapeText(d.dishName)} ${d.remainingPct}%`).join('、')}</p>` : ''}
         `;
+        signInRewardNow = Number(data.signInReward) || 0;
         const btn = document.getElementById('parentSignInBtn');
         if (btn && data.signedInToday) {
             btn.disabled = true;
             btn.textContent = '今天已簽到 ✅';
+        } else if (btn && !btn.disabled) {
+            btn.textContent = signInLabel();
         }
     } catch (error) {
         box.innerHTML = '<p>無法載入孩子資料</p>';

@@ -93,11 +93,6 @@ const COIN_SOURCES = {
   admin: '管理員調整',
 };
 
-const COIN_RULES = {
-  /** 家長簽到 → **綁定的學生** +1（每位家長每日一次）*/
-  PARENT_SIGN_IN: 1,
-};
-
 
 // ── 可調參數 ─────────────────────────────────────────────────────────
 /**
@@ -128,6 +123,16 @@ const TUNABLE_DEFAULTS = {
     adjustKcal: 50,
     fallbackUnderweightBmi: 18.5,
     fallbackOverweightBmi: 24,
+  },
+
+  /** 家長每日簽到，**綁定的學生**得到幾個 ESG 幣（每位家長每日一次；0＝只簽到不給幣）。 */
+  parent: {
+    signInReward: 1,
+  },
+
+  /** 個人英雄榜顯示前幾名（首頁的名次、班排、校排不受影響）。 */
+  leaderboard: {
+    size: 20,
   },
 };
 
@@ -285,7 +290,6 @@ module.exports = {
   ALL_ROLES,
   SELF_REGISTER_ROLES,
   COIN_HOLDER_ROLES,
-  COIN_RULES,
   PLATE,
   plateTier,
   SUPPORT,

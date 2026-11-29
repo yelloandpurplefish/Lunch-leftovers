@@ -3,6 +3,9 @@
  *
  *  GET /api/leaderboard?period=week|month|term&within=school|class&limit=
  *  GET /api/leaderboard/classes?period=week|month|term   班際排行（全校）
+ *  GET /api/leaderboard/me?period=week                  首頁：我的班排、校排、這段期間家長簽到給的幣
+ *
+ * 沒有給 limit 時顯示幾名由管理員面板決定（leaderboard.size，預設 20）。
  *
  * 排的是週期內**獲得**的 ESG（只算正向增減）：把幣花掉不該掉名次。
  * 同一列附上各來源（拍餐盤、家長簽到、管理員調整）的拆解。
@@ -20,6 +23,7 @@ const { db } = require('../config/firebase');
 const { COL, COIN_HOLDER_ROLES, COIN_SOURCES, ESG } = require('../config/schema');
 const { daysAgo } = require('../lib/dates');
 const { classLabel, maskName } = require('../lib/roster');
+const { getSettings } = require('../lib/settings');
 
 const bad = (res, status, message) => res.status(status).json({ success: false, message });
 
@@ -102,7 +106,9 @@ const getLeaderboard = async (req, res) => {
   try {
     const period = PERIOD_DAYS[req.query.period] ? req.query.period : 'week';
     const within = req.query.within === 'class' ? 'class' : 'school';
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+    const settings = await getSettings();
+    const size = Math.round(Number(settings.leaderboard && settings.leaderboard.size)) || 20;
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || size, 1), 100);
     const since = daysAgo(PERIOD_DAYS[period] - 1);
 
     const scope = { within, classId: req.user.classId, schoolId: req.user.schoolId };
@@ -196,4 +202,49 @@ const getClassBoard = async (req, res) => {
   }
 };
 
-module.exports = { getLeaderboard, getClassBoard };
+/**
+ * GET /api/leaderboard/me?period=week — 首頁 ESG 幣列：班排、校排、家長簽到給的幣。
+ * 跟英雄榜同一套算法（期間內獲得的幣，花掉不掉名次）；這段期間沒拿到幣就不在榜上（rank 為 null）。
+ */
+const getMyRanks = async (req, res) => {
+  try {
+    const period = PERIOD_DAYS[req.query.period] ? req.query.period : 'week';
+    const since = daysAgo(PERIOD_DAYS[period] - 1);
+    const base = { classId: req.user.classId, schoolId: req.user.schoolId };
+    const safeCount = (scope) => countStudents(scope).catch((err) => {
+      console.error('計算在籍學生數失敗:', err.message);
+      return 0;
+    });
+    const [{ agg, users }, schoolPop, classPop] = await Promise.all([
+      earnersSince(since),
+      safeCount({ ...base, within: 'school' }),
+      safeCount({ ...base, within: 'class' }),
+    ]);
+
+    const rankIn = (within) => {
+      const ids = [...agg.keys()]
+        .filter((id) => inScope(users.get(id), { ...base, within }) && agg.get(id).ESG > 0)
+        .sort((a, b) => agg.get(b).ESG - agg.get(a).ESG);
+      const i = ids.indexOf(req.user.uid);
+      return { rank: i >= 0 ? i + 1 : null, ranked: ids.length };
+    };
+    const school = rankIn('school');
+    const klass = req.user.classId ? rankIn('class') : { rank: null, ranked: 0 };
+    const mine = agg.get(req.user.uid) || { ESG: 0, bySource: {} };
+
+    return res.status(200).json({
+      success: true,
+      period,
+      since,
+      school: { rank: school.rank, population: Math.max(schoolPop, school.ranked) },
+      class: { rank: klass.rank, population: Math.max(classPop, klass.ranked) },
+      earned: Math.round(mine.ESG),
+      parentSignIn: Math.round(mine.bySource.parent || 0),
+    });
+  } catch (error) {
+    console.error('取得我的排名失敗:', error);
+    return bad(res, 500, error.message || '取得我的排名失敗');
+  }
+};
+
+module.exports = { getLeaderboard, getClassBoard, getMyRanks };

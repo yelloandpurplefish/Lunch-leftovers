@@ -3,12 +3,13 @@
  *
  * 簽到規則（使用者指定）：
  *  · 每位家長**每日一次**（doc id = `日期_家長id`，重複簽到不會重複發幣）
- *  · 獎勵 **+1 ESG 幣記在綁定的學生帳上** —— 家長自己沒有幣系統
+ *  · 獎勵記在**綁定的學生帳上**（家長自己沒有幣系統），給幾個在管理員面板調整（parent.signInReward，預設 1）
  *
  * 孩子「今天吃得怎麼樣」以孩子拍的餐盤結果為準（見 plateController）。
  */
 const { db, admin } = require('../config/firebase');
-const { COL, ids, ROLES, COIN_RULES } = require('../config/schema');
+const { COL, ids, ROLES } = require('../config/schema');
+const { getSettings } = require('../lib/settings');
 const { today, isYmd, daysAgo } = require('../lib/dates');
 const { applyInTx } = require('../lib/coins');
 const plates = require('../lib/plates');
@@ -40,7 +41,14 @@ function normalizeComment(raw) {
   return String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
 }
 
-/** POST /api/parent/sign-in — 家長簽到 → 綁定學生 +1 ESG 幣，每日一次。 */
+/** 目前家長簽到給幾個幣（管理員面板可調）。 */
+async function signInReward() {
+  const s = await getSettings();
+  const n = Math.round(Number(s.parent && s.parent.signInReward));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** POST /api/parent/sign-in — 家長簽到 → 綁定學生得到 ESG 幣（數量見 signInReward），每日一次。 */
 const parentSignIn = async (req, res) => {
   try {
     if (req.user.role !== ROLES.PARENT) {
@@ -67,6 +75,7 @@ const parentSignIn = async (req, res) => {
     const date = today();
     const ref = db.collection(COL.parentSignIns).doc(ids.parentSignIn(date, req.user.uid));
     const studentRef = db.collection(COL.users).doc(student.id);
+    const amount = await signInReward();
 
     // 簽到紀錄與發幣在同一個 transaction：兩個分頁同時按也只會有一筆成功，
     // 也不會出現「有簽到紀錄但幣沒發」或反過來的情況
@@ -76,7 +85,7 @@ const parentSignIn = async (req, res) => {
       const reward = applyInTx(tx, {
         userRef: studentRef,
         user: studentSnap.data(),
-        delta: COIN_RULES.PARENT_SIGN_IN,
+        delta: amount,
         source: 'parent',
         reason: `家長簽到（${req.user.displayName}）`,
         refType: 'parent_sign_in',
@@ -116,7 +125,7 @@ const parentSignIn = async (req, res) => {
     return res.status(201).json({
       success: true,
       alreadySignedIn: false,
-      message: `簽到成功！已為 ${student.displayName} 加 ${reward} 個 ESG 幣`,
+      message: reward > 0 ? `簽到成功！已為 ${student.displayName} 加 ${reward} 個 ESG 幣` : '簽到成功！',
       date,
       student: { displayName: student.displayName, className: student.className },
       comment,
@@ -142,7 +151,7 @@ const getChildStatus = async (req, res) => {
     const days = String(req.query.range || 'week').includes('month') ? 30 : 7;
     const since = daysAgo(days - 1);
 
-    const [todaySnap, recent, signInSnap, leftoverSnap] = await Promise.all([
+    const [todaySnap, recent, signInSnap, leftoverSnap, reward] = await Promise.all([
       plates.scanRef(student.id, date).get(),
       recentOf(student.id, days),
       db.collection(COL.parentSignIns)
@@ -153,6 +162,7 @@ const getChildStatus = async (req, res) => {
       student.classId
         ? db.collection(COL.dishLeftovers).where('classId', '==', student.classId).where('date', '==', date).get()
         : Promise.resolve({ docs: [] }),
+      signInReward(),
     ]);
 
     // 今天全班各菜剩多少（讓家長知道孩子今天的午餐內容與全班狀況）
@@ -186,6 +196,7 @@ const getChildStatus = async (req, res) => {
         mySignIns: signInSnap.docs.filter((d) => d.data().date >= since && d.data().parentId === req.user.uid).length,
       },
       signedInToday: signInSnap.docs.some((d) => d.data().date === date && d.data().parentId === req.user.uid),
+      signInReward: reward,
     });
   } catch (error) {
     console.error('取得孩子狀況失敗:', error);
@@ -193,4 +204,4 @@ const getChildStatus = async (req, res) => {
   }
 };
 
-module.exports = { parentSignIn, getChildStatus };
+module.exports = { parentSignIn, getChildStatus, loadBoundStudent };

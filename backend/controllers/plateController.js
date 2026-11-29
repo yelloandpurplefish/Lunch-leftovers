@@ -67,15 +67,26 @@ function summarizeRecent(list, days) {
 const getTodayScan = async (req, res) => {
   try {
     const date = today();
+    // 家長看的是綁定孩子的結果（只能看，拍照的端點仍然只限學生）
+    let uid = req.user.uid;
+    let forChild = null;
+    if (req.user.role === ROLES.PARENT) {
+      const sid = req.user.boundStudentId;
+      const child = sid ? await db.collection(COL.users).doc(String(sid)).get() : null;
+      if (!child || !child.exists || child.data().role !== ROLES.STUDENT) return bad(res, 400, '此家長帳號尚未綁定學生');
+      uid = child.id;
+      forChild = child.data().displayName || null;
+    }
     const [menu, snap, recent, tiers] = await Promise.all([
       getDayMenu(date),
-      plates.scanRef(req.user.uid, date).get(),
-      recentOf(req.user.uid, 7),
+      plates.scanRef(uid, date).get(),
+      recentOf(uid, 7),
       tierTable(),
     ]);
     return res.status(200).json({
       success: true,
       date,
+      forChild,
       served: menu.served,
       model: plateModel.modelStatus(),
       scan: snap.exists ? plates.present(snap.id, snap.data()) : null,

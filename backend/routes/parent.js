@@ -1,4 +1,4 @@
-/** 家長：每日簽到（+1S 給綁定學生）、查看孩子午餐狀況。 */
+/** 家長：每日簽到（綁定學生得到 ESG 幣，數量在管理員面板調整）、查看孩子午餐狀況。 */
 const express = require('express');
 const router = express.Router();
 const { parentSignIn, getChildStatus } = require('../controllers/parentController');

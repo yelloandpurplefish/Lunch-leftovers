@@ -84,7 +84,12 @@ const LIMITS = {
   'intake.adjustKcal': [0, 2000],
   'intake.fallbackUnderweightBmi': [5, 60],
   'intake.fallbackOverweightBmi': [5, 60],
+  'parent.signInReward': [0, 100],
+  'leaderboard.size': [1, 100],
 };
+
+/** 只能是整數的參數：幣與人數沒有小數。 */
+const INTEGER = new Set(['parent.signInReward', 'leaderboard.size']);
 
 /**
  * 驗證面板送來的參數。
@@ -104,6 +109,10 @@ function validateTunables(input) {
     const [lo, hi] = range;
     if (v < lo || v > hi) {
       errors.push(`${path} 需介於 ${lo} 與 ${hi} 之間（收到 ${v}）`);
+      return null;
+    }
+    if (INTEGER.has(path) && !Number.isInteger(v)) {
+      errors.push(`${path} 需為整數（收到 ${v}）`);
       return null;
     }
     return v;

@@ -3626,6 +3626,9 @@ html{
 .balance-strip .balance-label{ font-size:22px; line-height:1.2; }
 .balance-strip .balance-value{ font-size:36px; margin:0; }
 .balance-value.rank{ color:var(--brand); }
+.balance-value.parent{ color:#1565c0; }
+.plate-who{ margin-left:4px; font-size:16px; color:var(--muted); font-weight:normal; }
+.bmi-range{ white-space:nowrap; }
 .balance-value.rank small{ font-size:20px; color:var(--muted); margin-left:2px; }
 @media (max-width:600px){
     .balance-row{ gap:6px 22px; }

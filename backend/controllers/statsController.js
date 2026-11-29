@@ -504,13 +504,19 @@ const getCleanYesterday = async (req, res) => {
       .find((d) => classIds.some((cid) => byClassDay.has(`${cid}|${d}`))) || null;
     if (!date) return res.status(200).json({ success: true, date: null, classes: [], schoolAvg: null });
 
+    // 家長沒有班級：標出孩子的班
+    let myClassId = req.user.classId || null;
+    if (!myClassId && req.user.role === ROLES.PARENT && req.user.boundStudentId) {
+      const child = await db.collection(COL.users).doc(String(req.user.boundStudentId)).get();
+      myClassId = child.exists ? child.data().classId || null : null;
+    }
     const rows = classIds.map((cid) => {
       const c = classes.get(cid) || {};
       return {
         classId: cid,
         classLabel: classLabel(c.grade, c.name) || cid,
         rate: cleanPct(byClassDay.get(`${cid}|${date}`), size.get(cid)),
-        mine: cid === req.user.classId,
+        mine: Boolean(myClassId) && cid === myClassId,
       };
     }).sort(byLabel);
     return res.status(200).json({

@@ -131,7 +131,7 @@
 <nav class="bottom-nav" id="bottomNav">
 
     <!-- data-roles 是身分標籤：lunch_leader 不是帳號角色，而是學生被指定為午餐長後多出的標籤（見 app.js viewTags） -->
-    <button data-action="scrollToSection" data-arg="home" data-roles="student,teacher,admin">🏠<br>首頁</button>
+    <button data-action="scrollToSection" data-arg="home" data-roles="student,teacher,admin,parent">🏠<br>首頁</button>
 
     <button data-action="scrollToSection" data-arg="teacher" data-roles="teacher">📋<br>本班</button>
 
@@ -154,8 +154,8 @@
 
 <section id="home" class="page hidden">
 
-    <!-- ESG 幣餘額與排名：和其他卡片同寬的一條（只有學生有幣）。
-         排名跟英雄榜同一個算法：本週全校獲得的幣，分母是全校在籍學生數。 -->
+    <!-- ESG 幣餘額、班排、校排、家長簽到：和其他卡片同寬的一條（只有學生有幣）。
+         排名跟英雄榜同一個算法：本週獲得的幣，分母是全班／全校在籍學生數。 -->
     <div class="balance-strip hidden" id="balanceStrip">
         <div class="balance-row">
             <div class="balance-item">
@@ -163,12 +163,20 @@
                 <span class="balance-value" id="esgcoin">0</span>
             </div>
             <div class="balance-item">
-                <span class="balance-label">我的排名</span>
+                <span class="balance-label">班排</span>
+                <span class="balance-value rank" id="myClassRank" title="本週本班">—</span>
+            </div>
+            <div class="balance-item">
+                <span class="balance-label">校排</span>
                 <span class="balance-value rank" id="myRank" title="本週全校">—</span>
+            </div>
+            <div class="balance-item">
+                <span class="balance-label">家長簽到</span>
+                <span class="balance-value parent" id="myParentCoins" title="本週家長簽到給的 ESG 幣">0</span>
             </div>
         </div>
         <span class="field-hint">拍餐盤的結果與家長簽到都會發 ESG 幣，可以拿去兌換或抽獎。
-            排名是本週全校獲得的幣（花掉不會掉名次）。</span>
+            班排、校排、家長簽到都是本週獲得的幣（花掉不會掉名次）。</span>
     </div>
 
     <div class="menu">
@@ -195,9 +203,9 @@
          這是「今天吃得怎麼樣」的唯一依據（不再有老師勾選）。 -->
     <div class="task hidden" id="plateCard">
 
-        <h2>📷 今日午餐</h2>
+        <h2>📷 今日午餐<span id="plateWho" class="plate-who"></span></h2>
 
-        <p class="field-hint">吃完後拍一張自己的餐盤，系統判斷剩多少並發 ESG 幣。
+        <p class="field-hint" id="plateHint">吃完後拍一張自己的餐盤，系統判斷剩多少並發 ESG 幣。
             <strong>一天只能拍一次</strong>，結果有誤請找管理員更正。照片只用來辨識，不會存下來。</p>
 
         <div id="plateTiers" class="plate-tiers"></div>
@@ -261,17 +269,16 @@
     <div id="heroMine" class="hero-mine"></div>
 
     <div class="table-scroll">
-    <table class="hero-table">
+    <table class="hero-table class-table">
         <thead>
             <tr>
                 <th>名次</th>
                 <th>姓名</th>
-                <th>ESG幣</th>
-                <th>來源</th>
+                <th class="num">ESG幣</th>
             </tr>
         </thead>
         <tbody id="heroBoardList">
-            <tr><td colspan="4">載入中...</td></tr>
+            <tr><td colspan="3">載入中...</td></tr>
         </tbody>
     </table>
     </div>
@@ -321,8 +328,7 @@
 
     <h2>📊 剩餘量變化</h2>
 
-    <p class="field-hint">同年級各班的人均剩食克數（期間內每天的平均，只算按了「完成紀錄」的日子），
-        最後一根是年級平均。點一根長條看那一班每天的變化。</p>
+    <p class="field-hint">同年級各班的人均剩食克數（期間內每天的平均，只算按了「完成紀錄」的日子）。</p>
 
     <div class="trend-tabs">
         <button data-action="setStatRange" data-section="leftover" data-range="week" class="secondary-btn">近7天</button>
@@ -345,8 +351,7 @@
 
     <h2>🌱 減碳量</h2>
 
-    <p class="field-hint">人均剩食克數 × 1.25 ＝ 二氧化碳當量（g CO₂e）。這是剩下的食物換算的碳排，數字越小越好。
-        最後一根是年級平均，點一根長條看那一班每天的變化。</p>
+    <p class="field-hint">人均剩食克數 × 1.25 ＝ 二氧化碳當量（g CO₂e）。</p>
 
     <div class="trend-tabs">
         <button data-action="setStatRange" data-section="carbon" data-range="week" class="secondary-btn">近7天</button>
@@ -363,8 +368,7 @@
 
     <h2>🍽 光盤率變化</h2>
 
-    <p class="field-hint">光盤率＝餐盤剩 0–3% 的人數 ÷ 全班人數，長條是期間內每天的平均；
-        最後一根是年級平均（各班平均再平均）。點一根長條看那一班每天的變化，沒有人拍餐盤的日子不畫點。</p>
+    <p class="field-hint">光盤率＝餐盤剩 0–3% 的人數 ÷ 全班人數，長條是期間內每天的平均。</p>
 
     <div class="trend-tabs">
         <button data-action="setStatRange" data-section="clean" data-range="week" class="secondary-btn">近7天</button>
@@ -757,7 +761,7 @@
             寫完才能完成簽到。<span id="parentCommentCount">0</span>/200 字，至少 5 個字。
         </p>
 
-        <button data-action="parentSignIn" id="parentSignInBtn">今日簽到（孩子 +1 ESG）</button>
+        <button data-action="parentSignIn" id="parentSignInBtn">今日簽到</button>
 
         <p id="parentSignInResult" class="verify-result"></p>
 

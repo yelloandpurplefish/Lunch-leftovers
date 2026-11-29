@@ -52,7 +52,7 @@ const updateCoinRules = async (req, res) => {
     const result = await saveSettings(req.body && req.body.values, { uid: req.user.uid });
     return res.status(200).json({
       success: true,
-      message: '已更新，之後的餐盤結果與建議值即生效（已發出的幣不會重算）',
+      message: '已更新，之後的餐盤結果、家長簽到、英雄榜與建議值即生效（已發出的幣不會重算）',
       values: result.current,
       defaults: TUNABLE_DEFAULTS,
     });
