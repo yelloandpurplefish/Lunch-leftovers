@@ -218,7 +218,16 @@ leaderboard、support、stats、task、admin、tech、device）。秤的端點�
 - 登出時 `tokenVersion` +1：這個帳號已發出的登入全部失效（被複製走的 token 也一樣）
 - 500 錯誤只回通用訊息，不帶內部錯誤；JSON 格式錯誤也只說「請求格式錯誤」
 - 安全事件寫成 `[security]` 開頭的 JSON 日誌：帳密錯誤、帳號被鎖、被限速、用到已撤銷的 token（不記密碼與 token）
-- 秤回報的文字欄位會清洗、裝置編號只收英數；前端顯示伺服器與裝置資料一律跳脫
+- 秤回報的文字欄位會清洗、裝置編號只收英數
+
+### 防 XSS：前端寫 HTML 只有一條路
+- 寫進頁面的 HTML 一律 `setHtml(el, html\`<p>${值}</p>\`)`（定義在 `app.js` 最上面）：
+  樣板裡寫死的部分是 HTML，插進去的值**自動**跳脫（`& < > " '`，屬性裡也安全），不用再記得包什麼函式
+- 要嵌另一段 HTML 就插另一個 `html\`\`` 的結果；一串東西用 `html.join(list, 分隔)` 接（取代 `.map().join('')`）；
+  清空元素用 `el.textContent = ''`；只是要放文字就直接用 `textContent`
+- CSP 開了 Trusted Types（`require-trusted-types-for 'script'`）：Chrome、Edge 會直接拒絕 `el.innerHTML = 字串`，
+  只收 `setHtml` 裡那個 policy 產生的值——有人又直接寫 innerHTML，開發時就會報錯，不會默默變成漏洞
+- 伺服器存的是使用者原本打的字（不在輸入端把 `<` 改掉），跳脫只在輸出到畫面時做一次，才不會出現 `&amp;lt;` 這種跳脫兩次的字
 
 ### ESG 幣當成真的金流
 - 每一筆增減都在 transaction 裡「先讀餘額再寫」，餘額與總帳一起寫；增減量與餘額必須是整數，

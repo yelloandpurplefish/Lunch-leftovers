@@ -4,6 +4,64 @@
 
 // 全域變數與 API_BASE_URL 由 firebase-config.js 定義
 
+// ============================================================
+// 寫進頁面的 HTML 只有一條路：html`` 樣板 + setHtml()
+// ============================================================
+//
+// 以前是 el.innerHTML = `…${escapeText(x)}…`：每個插進去的值都要記得自己包 escapeText，
+// 漏一個就是一個 XSS 洞（問卷結果就漏了：選到的菜名原封不動進了 innerHTML）。現在反過來，預設就安全：
+//
+//   html`<p>${x}</p>`      樣板裡寫死的部分是 HTML；插進去的值一律當文字跳脫（& < > " ' 都處理，屬性裡也安全）。
+//                          要嵌另一段 HTML，就插另一個 html`` 的結果。
+//   html.join(list, sep)   把一串值接起來（取代 .map(...).join('')）；每一項照樣跳脫，除非它本身是 html``。
+//   setHtml(el, value)     唯一把 HTML 寫進元素的地方；value 是一般字串時就只是純文字。
+//   清空元素               el.textContent = ''
+//
+// 伺服器的 CSP 開了 Trusted Types：支援的瀏覽器（Chrome、Edge 等）會直接拒絕 el.innerHTML = 任何字串，
+// 只收這裡的 policy 產生的值。以後誰又直接寫了 innerHTML，會在開發時當場報錯，而不是默默變成漏洞。
+const { html, setHtml } = (() => {
+    const trusted = new WeakSet();          // 只有 html`` 產生的物件算數；伺服器回來的 JSON 造不出這種物件
+    const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    const render = (v) => {
+        if (trusted.has(v)) return v.value;
+        if (v == null || v === false) return '';
+        if (Array.isArray(v)) return v.map(render).join('');
+        return String(v).replace(/[&<>"']/g, (c) => ESC[c]);
+    };
+    // 空的輸出回傳 ''：跟以前的空字串一樣是假值，`rows ? … : ''`、`a || b` 這類判斷照舊
+    const wrap = (s) => {
+        if (s === '') return '';
+        const h = Object.freeze({ value: s });
+        trusted.add(h);
+        return h;
+    };
+    function html(strings, ...values) {
+        // 只接受真正的樣板字面值（瀏覽器給的是凍結的陣列，帶 raw）；不能拿來包任意字串
+        if (!Array.isArray(strings) || !Array.isArray(strings.raw) || !Object.isFrozen(strings)) {
+            throw new TypeError('html 只能當樣板標籤用（html`…${值}…`），不能拿來包任意字串');
+        }
+        let out = strings[0];
+        for (let i = 0; i < values.length; i++) out += render(values[i]) + strings[i + 1];
+        return wrap(out);
+    }
+    html.join = (list, sep = '') => wrap(Array.from(list || [], render).join(render(sep)));
+
+    let policy = null;
+    try {
+        if (window.trustedTypes && window.trustedTypes.createPolicy) {
+            policy = window.trustedTypes.createPolicy('lunch-html', { createHTML: (s) => s });
+        }
+    } catch (error) {
+        console.error('Trusted Types policy 建立失敗，HTML 將無法寫入：', error);
+    }
+    function setHtml(el, value) {
+        if (!el) return;
+        const s = render(value);
+        el.innerHTML = policy ? policy.createHTML(s) : s;
+    }
+    return { html, setHtml };
+})();
+
 // 顯示頂部錯誤橫幅
 function showErrorBanner(message) {
   const banner = document.createElement('div');
@@ -207,7 +265,7 @@ function clearUserContent() {
         'surveyDisplay', 'parentSignInResult', 'techDeviceList', 'techHealth', 'lastRefreshed'];
     ids.forEach((id) => {
         const el = document.getElementById(id);
-        if (el) el.innerHTML = '';
+        if (el) el.textContent = '';
     });
     ['esgcoin'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = '0'; });
     const rank = document.getElementById('myRank');
@@ -218,7 +276,7 @@ function clearUserContent() {
     if (parentCoins) parentCoins.textContent = '0';
     ['plateWho'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ''; });
     signInRewardNow = null;
-    ['noticeList', 'myReports', 'myRewards', 'reportResult'].forEach((id) => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
+    ['noticeList', 'myReports', 'myRewards', 'reportResult'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ''; });
     const reportBody = document.getElementById('reportBody');
     if (reportBody) reportBody.value = '';
     const dot = document.getElementById('noticeDot');
@@ -515,17 +573,16 @@ async function loadTodayMenu() {
     try {
         const data = await apiRequest('/menu/today', 'GET');
         if (!data.success) {
-            list.innerHTML = '<p class="field-hint">菜單載入失敗</p>';
-            panel.innerHTML = '';
+            setHtml(list, html`<p class="field-hint">菜單載入失敗</p>`);
+            panel.textContent = '';
             return;
         }
         renderTodayMenu(data);
         renderIntake(data.intake || {});
         fillSurveyDishes(data);
     } catch (error) {
-        list.innerHTML = '<p class="field-hint">菜單載入失敗：'
-            + escapeText(error.message || '請稍後再試') + '</p>';
-        panel.innerHTML = '';
+        setHtml(list, html`<p class="field-hint">菜單載入失敗：${error.message || '請稍後再試'}</p>`);
+        panel.textContent = '';
     }
 }
 
@@ -550,11 +607,8 @@ function fillSurveyDishes(data) {
 
     selects.forEach((sel) => {
         const keep = sel.value;                 // 重新載入時盡量保住使用者已選的
-        sel.innerHTML = open
-            ? dishes.map((d) =>
-                `<option value="${escapeAttr(d.name)}">`
-                + `${escapeText(d.label)}　${escapeText(d.name)}</option>`).join('')
-            : '<option value="">今天沒有菜色</option>';
+        setHtml(sel, open ? html.join(dishes.map((d) =>
+                html`<option value="${d.name}">${d.label}　${d.name}</option>`)) : html`<option value="">今天沒有菜色</option>`);
         sel.disabled = !open;
         if (open && keep && dishes.some((d) => d.name === keep)) sel.value = keep;
     });
@@ -581,32 +635,22 @@ function renderTodayMenu(data) {
 
     if (!data.served) {
         // 不供餐不是錯誤：段考、校外教學本來就沒有午餐
-        box.innerHTML = '<p class="menu-empty">🚫 今天不供餐'
-            + (data.note ? '<br><span class="field-hint">' + escapeText(data.note) + '</span>' : '')
-            + '</p>';
+        setHtml(box, html`<p class="menu-empty">🚫 今天不供餐${(data.note ? html`<br><span class="field-hint">${data.note}</span>` : '')}</p>`);
         return;
     }
 
     // 建議打菜量由後端依體位給（過輕多打、過重少打；主食 1/8 匙、其他 1/4 匙），正常就不標
-    const serving = (d) => (d.serving
-        ? `<span class="menu-serving ${d.serving.sign === '+' ? 'more' : 'less'}" title="依體位建議${escapeAttr(d.serving.text)}">`
-          + `${d.serving.sign === '+' ? '+' : '−'}${escapeText(d.serving.amount)} 匙</span>`
-        : '');
+    const serving = (d) => (d.serving ? html`<span class="menu-serving ${d.serving.sign === '+' ? 'more' : 'less'}" title="依體位建議${d.serving.text}">${d.serving.sign === '+' ? '+' : '−'}${d.serving.amount} 匙</span>` : '');
     const advised = (data.dishes || []).some((d) => d.serving);
     const intake = data.intake || {};
     const more = intake.category === '過輕';
-    box.innerHTML = '<ul class="menu-list">'
-        + (data.dishes || []).map((d) => `
+    setHtml(box, html`<ul class="menu-list">${html.join((data.dishes || []).map((d) => html`
             <li class="${advised ? 'has-serving' : ''}">
-                <span class="menu-slot">${escapeText(d.label)}</span>
-                <span class="menu-dish">${SLOT_ICON[d.slot] || '🍽️'} ${escapeText(d.name)}</span>
-                ${advised ? serving(d) || '<span></span>' : ''}
-                ${d.portionG ? `<span class="menu-portion">${d.portionG} g</span>` : ''}
-            </li>`).join('')
-        + '</ul>'
-        + (advised ? `<p class="field-hint menu-serving-hint">依${intake.forName ? ' ' + escapeText(intake.forName) + ' 的' : '你的'}體位（${escapeText(intake.category)}）建議打菜：`
-            + `主食${more ? '多' : '少'}打 1/8 匙，其他菜${more ? '多' : '少'}打 1/4 匙。</p>` : '')
-        + (data.note ? '<p class="field-hint">' + escapeText(data.note) + '</p>' : '');
+                <span class="menu-slot">${d.label}</span>
+                <span class="menu-dish">${SLOT_ICON[d.slot] || '🍽️'} ${d.name}</span>
+                ${advised ? serving(d) || html`<span></span>` : ''}
+                ${d.portionG ? html`<span class="menu-portion">${d.portionG} g</span>` : ''}
+            </li>`))}</ul>${(advised ? html`<p class="field-hint menu-serving-hint">依${intake.forName ? html` ${intake.forName} 的` : '你的'}體位（${intake.category}）建議打菜：主食${more ? '多' : '少'}打 1/8 匙，其他菜${more ? '多' : '少'}打 1/4 匙。</p>` : '')}${(data.note ? html`<p class="field-hint">${data.note}</p>` : '')}`);
 }
 
 /** 體位 → 顏色語意。過輕與過重都是「要注意」，不分好壞。 */
@@ -624,33 +668,30 @@ function renderIntake(intake) {
             not_applicable: '這個身份沒有個人建議值',
         }[intake.source] || '還沒有體位資料';
 
-        box.innerHTML = (intake.normalKcal != null
-            ? `<p class="intake-kcal"><span class="intake-n">${intake.normalKcal}</span>
+        setHtml(box, html`${(intake.normalKcal != null ? html`<p class="intake-kcal"><span class="intake-n">${intake.normalKcal}</span>
                  <span class="intake-unit">kcal</span></p>
-               <p class="intake-cat">全校基準</p>`
-            : '')
-            + '<p class="field-hint">' + escapeText(why) + '</p>';
+               <p class="intake-cat">全校基準</p>` : '')}<p class="field-hint">${why}</p>`);
         return;
     }
 
     const cls = INTAKE_CLASS[intake.category] || 'ok';
-    const who = intake.forName ? escapeText(intake.forName) + ' 的' : '你的';
+    const who = intake.forName ? html`${intake.forName} 的` : '你的';
     const diff = intake.normalKcal != null ? intake.kcal - intake.normalKcal : 0;
 
-    box.innerHTML = `
+    setHtml(box, html`
         <p class="intake-kcal">
             <span class="intake-n">${intake.kcal}</span>
             <span class="intake-unit">kcal</span>
         </p>
-        <p class="intake-cat ${cls}">體位：${escapeText(intake.category)}</p>
-        ${diff !== 0 ? `<p class="field-hint">
+        <p class="intake-cat ${cls}">體位：${intake.category}</p>
+        ${diff !== 0 ? html`<p class="field-hint">
             比基準 ${intake.normalKcal} kcal ${diff > 0 ? '多' : '少'} ${Math.abs(diff)}
         </p>` : ''}
         <p class="field-hint">
             ${who} BMI ${intake.bmi}
-            ${Array.isArray(intake.cutoffs) ? `<span class="bmi-range">（正常範圍 ${intake.cutoffs[0]}–${intake.cutoffs[1]}）</span>` : ''}
+            ${Array.isArray(intake.cutoffs) ? html`<span class="bmi-range">（正常範圍 ${intake.cutoffs[0]}–${intake.cutoffs[1]}）</span>` : ''}
         </p>
-        <p class="field-hint">這是<strong>一餐</strong>的建議量，不是一整天。</p>`;
+        <p class="field-hint">這是<strong>一餐</strong>的建議量，不是一整天。</p>`);
 }
 
 // 獲取有效的 JWT Token
@@ -746,33 +787,30 @@ async function loadHeroBoard() {
         // 顯示前幾名由管理員面板決定（leaderboard.size），這裡不帶 limit
         const data = await apiRequest(`/leaderboard?period=${period}&within=${within}`, 'GET');
         if (!data.success) {
-            tbody.innerHTML = '<tr><td colspan="3">載入失敗</td></tr>';
+            setHtml(tbody, html`<tr><td colspan="3">載入失敗</td></tr>`);
             return;
         }
         if (!data.rows.length) {
-            tbody.innerHTML = '<tr><td colspan="3">這段期間還沒有人獲得幣</td></tr>';
-            if (mineBox) mineBox.innerHTML = '';
+            setHtml(tbody, html`<tr><td colspan="3">這段期間還沒有人獲得幣</td></tr>`);
+            if (mineBox) mineBox.textContent = '';
             return;
         }
 
         // 跟班際排行同一種表格：名次、姓名（班級小字）、ESG 幣靠右
         const medal = (r) => (r === 1 ? '🥇' : r === 2 ? '🥈' : r === 3 ? '🥉' : r);
-        tbody.innerHTML = data.rows.map((r) => `
+        setHtml(tbody, html.join(data.rows.map((r) => html`
             <tr class="${r.me ? 'my-rank-row' : ''}">
                 <td>${medal(r.rank)}</td>
-                <td>${escapeText(r.displayName)}${classText(r) ? `<small>　${escapeText(classText(r))}</small>` : ''}</td>
+                <td>${r.displayName}${classText(r) ? html`<small>　${classText(r)}</small>` : ''}</td>
                 <td class="num">${r.ESG}</td>
             </tr>
-        `).join('');
+        `)));
 
         if (mineBox) {
-            mineBox.innerHTML = data.me
-                ? `<p>你目前第 <strong>${data.me.rank}</strong> 名／共 ${data.population || data.total} 人　·　`
-                  + `這段期間獲得 ESG ${data.me.ESG}</p>`
-                : '<p class="field-hint">你這段期間還沒有獲得幣，先把自己那份吃完吧。</p>';
+            setHtml(mineBox, data.me ? html`<p>你目前第 <strong>${data.me.rank}</strong> 名／共 ${data.population || data.total} 人　·　這段期間獲得 ESG ${data.me.ESG}</p>` : html`<p class="field-hint">你這段期間還沒有獲得幣，先把自己那份吃完吧。</p>`);
         }
     } catch (error) {
-        tbody.innerHTML = '<tr><td colspan="3">載入失敗</td></tr>';
+        setHtml(tbody, html`<tr><td colspan="3">載入失敗</td></tr>`);
     }
 }
 
@@ -788,7 +826,7 @@ async function loadMyRank() {
     if (!school || !currentUser || currentUser.role !== 'student') return;
     const show = (el, r, where) => {
         if (!el) return;
-        el.innerHTML = `${r.rank || '—'}<small>/${r.population}</small>`;
+        setHtml(el, html`${r.rank || '—'}<small>/${r.population}</small>`);
         el.title = r.rank ? `本週${where}第 ${r.rank} 名，共 ${r.population} 人` : `本週還沒有獲得幣，${where}共 ${r.population} 人`;
     };
     try {
@@ -812,15 +850,13 @@ async function loadCleanYesterday() {
     if (!box) return;
     try {
         const d = await apiRequest('/stats/clean-yesterday', 'GET');
-        if (!d.success) { box.innerHTML = ''; return; }
-        if (!d.date) { box.innerHTML = '<span class="pcy-title">昨日光盤率：還沒有紀錄</span>'; return; }
+        if (!d.success) { box.textContent = ''; return; }
+        if (!d.date) { setHtml(box, html`<span class="pcy-title">昨日光盤率：還沒有紀錄</span>`); return; }
         const when = d.isYesterday ? '昨日' : d.date.slice(5).replace('-', '/') + ' ';
         const pct = (v) => (v === null ? '—' : `${v}%`);
-        box.innerHTML = `<span class="pcy-title">${when}光盤率</span>`
-            + d.classes.map((c) => `<span class="pcy-item${c.mine ? ' mine' : ''}">${escapeText(c.classLabel)} <b>${pct(c.rate)}</b></span>`).join('')
-            + `<span class="pcy-item avg">全校平均 <b>${pct(d.schoolAvg)}</b></span>`;
+        setHtml(box, html`<span class="pcy-title">${when}光盤率</span>${html.join(d.classes.map((c) => html`<span class="pcy-item${c.mine ? ' mine' : ''}">${c.classLabel} <b>${pct(c.rate)}</b></span>`))}<span class="pcy-item avg">全校平均 <b>${pct(d.schoolAvg)}</b></span>`);
     } catch (error) {
-        box.innerHTML = '';
+        box.textContent = '';
     }
 }
 
@@ -850,24 +886,22 @@ async function openNotices() {
     if (!drawer || !list) return;
     drawer.classList.remove('hidden');
     document.body.classList.add('drawer-open');
-    list.innerHTML = '<p class="field-hint">載入中...</p>';
+    setHtml(list, html`<p class="field-hint">載入中...</p>`);
     try {
         const d = await apiRequest('/notices', 'GET');
-        if (!d.success) { list.innerHTML = `<p class="field-hint">${escapeText(d.message || '載入失敗')}</p>`; return; }
-        list.innerHTML = d.notices.length
-            ? d.notices.map((n) => `
+        if (!d.success) { setHtml(list, html`<p class="field-hint">${d.message || '載入失敗'}</p>`); return; }
+        setHtml(list, d.notices.length ? html.join(d.notices.map((n) => html`
                 <article class="notice-item${n.unread ? ' unread' : ''}">
-                    <p class="notice-meta">${n.unread ? '<span class="notice-new">新</span>' : ''}${n.kind === 'personal' ? '<span class="notice-kind">個人通知</span>' : ''}${escapeText(fmtTime(n.createdAt))}</p>
-                    <h4>${escapeText(n.title)}</h4>
-                    <p class="notice-body">${escapeText(n.body)}</p>
-                </article>`).join('')
-            : '<p class="field-hint">目前沒有公告</p>';
+                    <p class="notice-meta">${n.unread ? html`<span class="notice-new">新</span>` : ''}${n.kind === 'personal' ? html`<span class="notice-kind">個人通知</span>` : ''}${fmtTime(n.createdAt)}</p>
+                    <h4>${n.title}</h4>
+                    <p class="notice-body">${n.body}</p>
+                </article>`)) : html`<p class="field-hint">目前沒有公告</p>`);
         // 看過了：全部標成已讀，綠點熄掉
         await apiRequest('/notices/seen', 'POST');
         const dot = document.getElementById('noticeDot');
         if (dot) dot.classList.add('hidden');
     } catch (error) {
-        list.innerHTML = '<p class="field-hint">載入失敗</p>';
+        setHtml(list, html`<p class="field-hint">載入失敗</p>`);
     }
     loadMyReports();
 }
@@ -916,16 +950,16 @@ async function loadMyReports() {
     if (!box) return;
     try {
         const d = await apiRequest('/reports/mine', 'GET');
-        if (!d.success || !d.reports.length) { box.innerHTML = ''; return; }
-        box.innerHTML = '<h5>我回報過的問題</h5>' + d.reports.map((r) => `
+        if (!d.success || !d.reports.length) { box.textContent = ''; return; }
+        setHtml(box, html`<h5>我回報過的問題</h5>${html.join(d.reports.map((r) => html`
             <div class="my-report">
-                <p><span class="status-chip st-${escapeAttr(r.status)}">${escapeText(r.statusLabel)}</span>
-                   <span class="field-hint">${escapeText(fmtTime(r.createdAt))}</span></p>
-                <p class="report-text">${escapeText(r.body)}</p>
-                ${r.note ? `<p class="field-hint">管理員：${escapeText(r.note)}</p>` : ''}
-            </div>`).join('');
+                <p><span class="status-chip st-${r.status}">${r.statusLabel}</span>
+                   <span class="field-hint">${fmtTime(r.createdAt)}</span></p>
+                <p class="report-text">${r.body}</p>
+                ${r.note ? html`<p class="field-hint">管理員：${r.note}</p>` : ''}
+            </div>`))}`);
     } catch (error) {
-        box.innerHTML = '';
+        box.textContent = '';
     }
 }
 
@@ -938,17 +972,15 @@ async function loadMyRewards() {
     if (!box || !currentUser || currentUser.role !== 'student') return;
     try {
         const d = await apiRequest('/exchange/mine', 'GET');
-        if (!d.success || !d.rewards.length) { box.innerHTML = ''; return; }
-        box.innerHTML = `<h3>🎒 我的獎品${d.pending ? `<span class="pending-count">待領取 ${d.pending}</span>` : ''}</h3>`
-            + '<ul class="reward-list">' + d.rewards.map((r) => `
+        if (!d.success || !d.rewards.length) { box.textContent = ''; return; }
+        setHtml(box, html`<h3>🎒 我的獎品${d.pending ? html`<span class="pending-count">待領取 ${d.pending}</span>` : ''}</h3><ul class="reward-list">${html.join(d.rewards.map((r) => html`
                 <li>
-                    <span class="status-chip st-${escapeAttr(r.status)}">${escapeText(r.statusLabel)}</span>
-                    <span class="reward-name">${escapeText(r.item || '')}</span>
-                    <span class="field-hint">${escapeText(r.kindLabel)}・${escapeText(fmtTime(r.at))}</span>
-                </li>`).join('') + '</ul>'
-            + (d.pending ? '<p class="field-hint">待領取的獎品請找老師或管理員領取。</p>' : '');
+                    <span class="status-chip st-${r.status}">${r.statusLabel}</span>
+                    <span class="reward-name">${r.item || ''}</span>
+                    <span class="field-hint">${r.kindLabel}・${fmtTime(r.at)}</span>
+                </li>`))}</ul>${(d.pending ? html`<p class="field-hint">待領取的獎品請找老師或管理員領取。</p>` : '')}`);
     } catch (error) {
-        box.innerHTML = '';
+        box.textContent = '';
     }
 }
 
@@ -966,31 +998,28 @@ async function loadClassBoard() {
     try {
         const data = await apiRequest(`/leaderboard/classes?period=${period}`, 'GET');
         if (!data.success) {
-            tbody.innerHTML = '<tr><td colspan="3">載入失敗</td></tr>';
+            setHtml(tbody, html`<tr><td colspan="3">載入失敗</td></tr>`);
             return;
         }
         if (!data.rows.length) {
-            tbody.innerHTML = '<tr><td colspan="3">還沒有任何班級</td></tr>';
-            if (mineBox) mineBox.innerHTML = '';
+            setHtml(tbody, html`<tr><td colspan="3">還沒有任何班級</td></tr>`);
+            if (mineBox) mineBox.textContent = '';
             return;
         }
         const medal = (r) => (r.ESG <= 0 ? r.rank : r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : r.rank);
-        tbody.innerHTML = data.rows.map((r) => `
+        setHtml(tbody, html.join(data.rows.map((r) => html`
             <tr class="${r.mine ? 'my-rank-row' : ''}">
                 <td>${medal(r)}</td>
-                <td>${escapeText(r.classLabel)}${r.mine ? '<small>　本班</small>' : ''}</td>
+                <td>${r.classLabel}${r.mine ? html`<small>　本班</small>` : ''}</td>
                 <td class="num">${r.ESG}</td>
             </tr>
-        `).join('');
+        `)));
         if (mineBox) {
-            mineBox.innerHTML = data.mine
-                ? `<p>本班目前第 <strong>${data.mine.rank}</strong> 名／共 ${data.total} 班　·　`
-                  + `全班這段期間獲得 ESG ${data.mine.ESG}</p>`
-                : '';
+            setHtml(mineBox, data.mine ? html`<p>本班目前第 <strong>${data.mine.rank}</strong> 名／共 ${data.total} 班　·　全班這段期間獲得 ESG ${data.mine.ESG}</p>` : '');
             mineBox.classList.toggle('hidden', !data.mine);
         }
     } catch (error) {
-        tbody.innerHTML = '<tr><td colspan="3">載入失敗</td></tr>';
+        setHtml(tbody, html`<tr><td colspan="3">載入失敗</td></tr>`);
     }
 }
 
@@ -1018,7 +1047,7 @@ async function runStudentSync(dryRun) {
         result.className = 'verify-result';
         result.textContent = dryRun ? '試算中…' : '同步中…（名冊較大時需要數十秒）';
     }
-    if (report) report.innerHTML = '';
+    if (report) report.textContent = '';
 
     try {
         const data = await apiRequest('/admin/sync/students', 'POST', { dryRun });
@@ -1064,50 +1093,50 @@ function renderSyncReport(data) {
     const src = data.source || {};
 
     const tile = (label, n, cls) =>
-        `<div class="sync-tile ${cls || ''}"><span class="sync-n">${n}</span><span>${label}</span></div>`;
+        html`<div class="sync-tile ${cls || ''}"><span class="sync-n">${n}</span><span>${label}</span></div>`;
 
-    const errorRows = (data.errors || []).map((e) => `
+    const errorRows = html.join((data.errors || []).map((e) => html`
         <tr>
             <td class="num">${e.row}</td>
-            <td>${escapeText(e.name || '')}</td>
-            <td>${escapeText(e.reason)}</td>
-        </tr>`).join('');
+            <td>${e.name || ''}</td>
+            <td>${e.reason}</td>
+        </tr>`));
 
-    const createdRows = (data.created || []).map((c) => `
+    const createdRows = html.join((data.created || []).map((c) => html`
         <tr>
             <td class="num">${c.row}</td>
-            <td>${escapeText(c.name)}</td>
-            <td>${escapeText(c.account)}</td>
+            <td>${c.name}</td>
+            <td>${c.account}</td>
             <td class="num">${c.bmi == null ? '—' : c.bmi}</td>
-        </tr>`).join('');
+        </tr>`));
 
-    const updatedRows = (data.updated || []).map((u) => `
+    const updatedRows = html.join((data.updated || []).map((u) => html`
         <tr>
             <td class="num">${u.row}</td>
-            <td>${escapeText(u.name)}</td>
-            <td>${escapeText((u.changed || []).join('、'))}</td>
+            <td>${u.name}</td>
+            <td>${(u.changed || []).join('、')}</td>
             <td class="num">${u.bmi == null ? '—' : u.bmi}</td>
-        </tr>`).join('');
+        </tr>`));
 
-    const noPasswordRows = (data.noPassword || []).map((m) => `
+    const noPasswordRows = html.join((data.noPassword || []).map((m) => html`
         <tr>
             <td class="num">${m.row}</td>
-            <td>${escapeText(m.name)}</td>
-            <td>${escapeText(m.account || '')}</td>
-        </tr>`).join('');
+            <td>${m.name}</td>
+            <td>${m.account || ''}</td>
+        </tr>`));
 
-    const missingRows = (data.notInSheet || []).map((m) => `
+    const missingRows = html.join((data.notInSheet || []).map((m) => html`
         <tr>
-            <td>${escapeText(m.name)}</td>
-            <td>${escapeText(classText(m))}</td>
-            <td>${escapeText(m.account || '')}</td>
-        </tr>`).join('');
+            <td>${m.name}</td>
+            <td>${classText(m)}</td>
+            <td>${m.account || ''}</td>
+        </tr>`));
 
-    box.innerHTML = `
+    setHtml(box, html`
         <p class="field-hint">
-            來源：${escapeText(src.sheet || '—')}　共 ${src.rows || 0} 列
+            來源：${src.sheet || '—'}　共 ${src.rows || 0} 列
             匯出於 ${src.exportedAt ? new Date(src.exportedAt).toLocaleString('zh-TW') : '—'}
-            ${data.dryRun ? '　<strong>（試算，未寫入）</strong>' : ''}
+            ${data.dryRun ? html`　<strong>（試算，未寫入）</strong>` : ''}
         </p>
 
         <div class="sync-tiles">
@@ -1120,7 +1149,7 @@ function renderSyncReport(data) {
             ${tile('沒有密碼', s.noPassword || 0, (s.noPassword || 0) > 0 ? 'bad' : '')}
         </div>
 
-        ${errorRows ? `
+        ${errorRows ? html`
         <details open class="sync-details bad">
             <summary>需要處理的 ${s.errors} 列</summary>
             <div class="table-scroll">
@@ -1129,7 +1158,7 @@ function renderSyncReport(data) {
             </div>
         </details>` : ''}
 
-        ${createdRows ? `
+        ${createdRows ? html`
         <details class="sync-details">
             <summary>新增的 ${s.created} 人</summary>
             <div class="table-scroll">
@@ -1141,7 +1170,7 @@ function renderSyncReport(data) {
             </p>
         </details>` : ''}
 
-        ${noPasswordRows ? `
+        ${noPasswordRows ? html`
         <details open class="sync-details bad">
             <summary>還沒有密碼、登不進來的 ${s.noPassword} 人</summary>
             <div class="table-scroll">
@@ -1151,7 +1180,7 @@ function renderSyncReport(data) {
             <p class="field-hint">在試算表的密碼欄填上密碼後再同步一次，或到帳號管理重設密碼。</p>
         </details>` : ''}
 
-        ${updatedRows ? `
+        ${updatedRows ? html`
         <details class="sync-details">
             <summary>更新的 ${s.updated} 人</summary>
             <div class="table-scroll">
@@ -1160,7 +1189,7 @@ function renderSyncReport(data) {
             </div>
         </details>` : ''}
 
-        ${missingRows ? `
+        ${missingRows ? html`
         <details class="sync-details">
             <summary>資料庫有、試算表沒有的 ${s.notInSheet} 人（未變動）</summary>
             <div class="table-scroll">
@@ -1172,14 +1201,9 @@ function renderSyncReport(data) {
                 確認後請到下方的帳號管理處理。
             </p>
         </details>` : ''}
-    `;
+    `);
 }
 
-/** 名冊內容來自試算表，當成純文字處理，不讓它變成 HTML。 */
-/**
- * 放進 HTML 屬性值的字串。escapeText 是給節點內容用的，
- * 屬性還得處理引號，否則菜名裡一個雙引號就能跳出 value="..."。
- */
 /**
  * 把 data-bar-width / data-bar-height 的百分比套到元素上。
  *
@@ -1198,15 +1222,6 @@ function applyBarSizes(root) {
     });
 }
 
-function escapeAttr(s) {
-    return String(s == null ? '' : s)
-        .replace(/&/g, '&amp;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-}
-
 /**
  * 班級的顯示名稱：一律用後端算好的 classLabel（「302 班」、非數字班名「3 年 忠 班」），
  * 規則只有 lib/roster.js 一份。舊回應沒有 classLabel 時才退回「班名 + 班」。
@@ -1215,11 +1230,6 @@ function classText(o) {
     if (!o) return '';
     if (o.classLabel) return o.classLabel;
     return o.className ? `${o.className} 班` : '';
-}
-
-function escapeText(v) {
-    return String(v == null ? '' : v)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 
@@ -1249,7 +1259,7 @@ async function runMenuSync(dryRun) {
         result.className = 'verify-result';
         result.textContent = dryRun ? '試算中…' : '同步中…';
     }
-    if (report) report.innerHTML = '';
+    if (report) report.textContent = '';
 
     try {
         const data = await apiRequest('/admin/sync/menus', 'POST',
@@ -1286,7 +1296,7 @@ function applyShopState(enabled, reason) {
     if (notice) {
         notice.classList.toggle('hidden', enabled !== false);
         if (enabled === false) {
-            notice.innerHTML = '🚧 ' + escapeText(reason || '商城暫停開放中');
+            setHtml(notice, html`🚧 ${reason || '商城暫停開放中'}`);
         }
     }
     document.querySelectorAll('[data-action="buyItem"]').forEach((b) => {
@@ -1419,15 +1429,13 @@ async function loadWeighQueue() {
     try {
         const data = await apiRequest('/record/weigh-queue', 'GET');
         if (!data.success) {
-            box.innerHTML = `<p class="field-hint">${escapeText(data.message || '尚未開始今日紀錄')}</p>`;
+            setHtml(box, html`<p class="field-hint">${data.message || '尚未開始今日紀錄'}</p>`);
             stopScalePolling();
             return;
         }
         if (data.status === 'none') {
             // 還沒開始：不輪詢秤，也不顯示即時讀數
-            box.innerHTML = `<p class="field-hint">${data.menuReady
-                ? '按「開始今日紀錄」後，這裡會依序列出要量的菜。'
-                : '今天沒有菜單（或不供餐），不需要稱重。'}</p>`;
+            setHtml(box, html`<p class="field-hint">${data.menuReady ? '按「開始今日紀錄」後，這裡會依序列出要量的菜。' : '今天沒有菜單（或不供餐），不需要稱重。'}</p>`);
             stopScalePolling();
             const live = document.getElementById('scaleLive');
             if (live) live.classList.add('hidden');
@@ -1444,7 +1452,7 @@ async function loadWeighQueue() {
         if (data.status === 'done') stopScalePolling();
         else startScalePolling();
     } catch (error) {
-        box.innerHTML = `<p class="field-hint">稱重清單載入失敗：${escapeText(error.message || '')}</p>`;
+        setHtml(box, html`<p class="field-hint">稱重清單載入失敗：${error.message || ''}</p>`);
     }
 }
 
@@ -1455,55 +1463,51 @@ function renderWeighQueue(data) {
     const prog = data.progress || {};
 
     if (!queue.length) {
-        box.innerHTML = '<p class="field-hint">今天的菜單還沒設定，無法稱重。</p>';
+        setHtml(box, html`<p class="field-hint">今天的菜單還沒設定，無法稱重。</p>`);
         return;
     }
 
     // 皮重沒設好就先別讓人開始量——量了也算不出剩餘量
     const blocked = (data.blocked || []).filter(Boolean);
-    const blockHtml = blocked.length
-        ? `<div class="weigh-block">⚠️ ${blocked.map(escapeText).join('<br>')}
-             <br><span class="field-hint">請管理員到「桶型扣重」設定後再量</span></div>`
-        : '';
+    const blockHtml = blocked.length ? html`<div class="weigh-block">⚠️ ${html.join(blocked, html`<br>`)}
+             <br><span class="field-hint">請管理員到「桶型扣重」設定後再量</span></div>` : '';
 
     // 下一個要量的：第一個還沒量的
     const nextSlot = (queue.find((q) => !q.weighed) || {}).slot || null;
 
-    const rows = queue.map((q) => {
+    const rows = html.join(queue.map((q) => {
         const isNext = q.slot === nextSlot;
         const cls = ['weigh-row'];
         if (q.weighed) cls.push('done');
         if (isNext) cls.push('next');
-        return `
+        return html`
         <div class="${cls.join(' ')}">
             <div class="weigh-main">
-                <span class="weigh-bucket">${escapeText(q.bucketLabel)}</span>
-                <span class="weigh-dish">${escapeText(q.slotLabel)}　${escapeText(q.dishName)}</span>
+                <span class="weigh-bucket">${q.bucketLabel}</span>
+                <span class="weigh-dish">${q.slotLabel}　${q.dishName}</span>
             </div>
             <div class="weigh-value">
-                ${q.weighed
-                    ? `<strong>${q.leftoverG}</strong> g`
-                    : `<span class="weigh-pending">待量</span>`}
-                ${q.tareG != null ? `<span class="weigh-tare">皮重 ${q.tareG} g</span>` : ''}
+                ${q.weighed ? html`<strong>${q.leftoverG}</strong> g` : html`<span class="weigh-pending">待量</span>`}
+                ${q.tareG != null ? html`<span class="weigh-tare">皮重 ${q.tareG} g</span>` : ''}
             </div>
             <div class="weigh-actions">
-                ${isNext && !blocked.length ? `
-                    <button data-action="weighDish" data-slot="${escapeAttr(q.slot)}">
+                ${isNext && !blocked.length ? html`
+                    <button data-action="weighDish" data-slot="${q.slot}">
                         ⚖️ 讀取並記錄
                     </button>
-                    <button data-action="weighEmptied" data-slot="${escapeAttr(q.slot)}"
+                    <button data-action="weighEmptied" data-slot="${q.slot}"
                             class="secondary-btn">吃光了</button>` : ''}
-                ${q.weighed && !blocked.length ? `
-                    <button data-action="weighDish" data-slot="${escapeAttr(q.slot)}"
+                ${q.weighed && !blocked.length ? html`
+                    <button data-action="weighDish" data-slot="${q.slot}"
                             class="secondary-btn">重量一次</button>` : ''}
             </div>
         </div>`;
-    }).join('');
+    }));
 
     const doneNote = data.status === 'done'
         ? '　✅ 今天已完成紀錄'
         : (prog.allDone ? '　✅ 都量完了，可以按下方「完成今日紀錄」' : '');
-    box.innerHTML = `
+    setHtml(box, html`
         ${blockHtml}
         <p class="weigh-progress">
             進度 <strong>${prog.done || 0}</strong> / ${prog.total || 0}${doneNote}
@@ -1511,7 +1515,7 @@ function renderWeighQueue(data) {
         <div class="weigh-list">${rows}</div>
         <p class="field-hint">
             「重量一次」會覆蓋原本那筆。秤故障時可以請管理員改用手動輸入。
-        </p>`;
+        </p>`);
 }
 
 // ── 讀數輪詢什麼時候該打 API ───────────────────────────────────
@@ -1654,14 +1658,14 @@ async function loadBucketTare() {
     try {
         const data = await apiRequest('/admin/bucket-tare', 'GET');
         if (!data.success) {
-            rows.innerHTML = `<p class="field-hint">${escapeText(data.message || '載入失敗')}</p>`;
+            setHtml(rows, html`<p class="field-hint">${data.message || '載入失敗'}</p>`);
             return;
         }
         bucketTareState = data;
         renderTareDevices(data.devices || []);
         renderTareRows(data);
     } catch (error) {
-        rows.innerHTML = `<p class="field-hint">載入失敗：${escapeText(error.message || '')}</p>`;
+        setHtml(rows, html`<p class="field-hint">載入失敗：${error.message || ''}</p>`);
     }
 }
 
@@ -1670,17 +1674,16 @@ function renderTareDevices(devices) {
     if (!sel) return;
     const keep = sel.value;
     if (!devices.length) {
-        sel.innerHTML = '<option value="">（沒有已註冊的秤）</option>';
+        setHtml(sel, html`<option value="">（沒有已註冊的秤）</option>`);
         return;
     }
     // 在線的排前面：要量皮重就得用在線的那台
-    sel.innerHTML = devices.map((d) => {
+    setHtml(sel, html.join(devices.map((d) => {
         const name = d.label ? `${d.deviceId}（${d.label}）` : d.deviceId;
         const cls = classText(d) ? `　${classText(d)}` : '';
         const state = d.online ? '🟢 在線' : '⚪ 離線';
-        return `<option value="${escapeAttr(d.deviceId)}" ${d.online ? '' : 'data-offline="1"'}>`
-            + `${escapeText(name)}${escapeText(cls)}　${state}</option>`;
-    }).join('');
+        return html`<option value="${d.deviceId}" ${d.online ? '' : html`data-offline="1"`}>${name}${cls}　${state}</option>`;
+    })));
     const stillThere = devices.some((d) => d.deviceId === keep);
     if (keep && stillThere) sel.value = keep;
 }
@@ -1688,35 +1691,31 @@ function renderTareDevices(devices) {
 function renderTareRows(data) {
     const box = document.getElementById('tareRows');
     if (!box) return;
-    box.innerHTML = (data.types || []).map((ty) => {
+    setHtml(box, html.join((data.types || []).map((ty) => {
         const v = (data.tares || {})[ty.id];
         const m = (data.meta || {})[ty.id];
-        const info = m
-            ? `${m.method === 'measured' ? '量測' : '手動'}`
-              + (m.measuredWith ? `　用 ${escapeText(m.measuredWith)}` : '')
-              + (m.updatedBy ? `　by ${escapeText(m.updatedBy)}` : '')
-            : '尚未設定';
-        return `
+        const info = m ? html`${m.method === 'measured' ? '量測' : '手動'}${(m.measuredWith ? html`　用 ${m.measuredWith}` : '')}${(m.updatedBy ? html`　by ${m.updatedBy}` : '')}` : '尚未設定';
+        return html`
         <div class="tare-row ${v == null ? 'unset' : ''}">
             <div class="tare-label">
-                <strong>${escapeText(ty.label)}</strong>
-                <span class="field-hint">${(ty.slots || []).map(escapeText).join('、')}</span>
+                <strong>${ty.label}</strong>
+                <span class="field-hint">${html.join((ty.slots || []), '、')}</span>
             </div>
             <div class="tare-input">
-                <input type="number" step="1" min="0" id="tare-${escapeAttr(ty.id)}"
+                <input type="number" step="1" min="0" id="tare-${ty.id}"
                        value="${v == null ? '' : v}" placeholder="未設定">
                 <span>g</span>
             </div>
             <div class="tare-actions">
-                <button data-action="measureTare" data-bucket-type="${escapeAttr(ty.id)}">
+                <button data-action="measureTare" data-bucket-type="${ty.id}">
                     ⚖️ 量測
                 </button>
-                <button data-action="saveTare" data-bucket-type="${escapeAttr(ty.id)}"
+                <button data-action="saveTare" data-bucket-type="${ty.id}"
                         class="secondary-btn">儲存</button>
             </div>
             <p class="field-hint tare-meta">${info}</p>
         </div>`;
-    }).join('');
+    })));
 }
 
 function tareResult(ok, message) {
@@ -1812,37 +1811,37 @@ function renderMenuReport(data) {
     const src = data.source || {};
 
     const tile = (label, n, cls) =>
-        `<div class="sync-tile ${cls || ''}"><span class="sync-n">${n}</span><span>${label}</span></div>`;
+        html`<div class="sync-tile ${cls || ''}"><span class="sync-n">${n}</span><span>${label}</span></div>`;
 
-    const dayRows = (list) => list.map((d) => `
+    const dayRows = (list) => html.join(list.map((d) => html`
         <tr>
-            <td>${escapeText(d.date)}</td>
-            <td>${escapeText((d.dishes || []).join('、'))}</td>
-        </tr>`).join('');
+            <td>${d.date}</td>
+            <td>${(d.dishes || []).join('、')}</td>
+        </tr>`));
 
-    const errorRows = (data.errors || []).map((e) => `
+    const errorRows = html.join((data.errors || []).map((e) => html`
         <tr>
             <td class="num">${e.row}</td>
-            <td>${escapeText(e.date || '')}</td>
-            <td>${escapeText(e.reason)}</td>
-        </tr>`).join('');
+            <td>${e.date || ''}</td>
+            <td>${e.reason}</td>
+        </tr>`));
 
-    const closedRows = (data.closed || []).map((c) => `
-        <tr><td>${escapeText(c.date)}</td><td>${escapeText(c.note || '')}</td></tr>`).join('');
+    const closedRows = html.join((data.closed || []).map((c) => html`
+        <tr><td>${c.date}</td><td>${c.note || ''}</td></tr>`));
 
-    const dishRows = (data.newDishes || []).map((d) => `
+    const dishRows = html.join((data.newDishes || []).map((d) => html`
         <tr>
-            <td>${escapeText(d.name)}</td>
-            <td>${escapeText(d.category)}</td>
+            <td>${d.name}</td>
+            <td>${d.category}</td>
             <td class="num">${d.portionG} g</td>
-        </tr>`).join('');
+        </tr>`));
 
-    box.innerHTML = `
+    setHtml(box, html`
         <p class="field-hint">
-            來源：${escapeText(src.sheet || '—')}　共 ${src.rows || 0} 列
-            ${src.month ? `　月份 ${escapeText(src.month)}` : '　（整張表）'}
-            ${src.timeZone ? `　時區 ${escapeText(src.timeZone)}` : ''}
-            ${data.dryRun ? '　<strong>（試算，未寫入）</strong>' : ''}
+            來源：${src.sheet || '—'}　共 ${src.rows || 0} 列
+            ${src.month ? html`　月份 ${src.month}` : '　（整張表）'}
+            ${src.timeZone ? html`　時區 ${src.timeZone}` : ''}
+            ${data.dryRun ? html`　<strong>（試算，未寫入）</strong>` : ''}
         </p>
 
         <div class="sync-tiles">
@@ -1853,7 +1852,7 @@ function renderMenuReport(data) {
             ${tile('待處理', s.errors || 0, (s.errors || 0) > 0 ? 'bad' : '')}
         </div>
 
-        ${errorRows ? `
+        ${errorRows ? html`
         <details open class="sync-details bad">
             <summary>需要處理的 ${s.errors} 列</summary>
             <div class="table-scroll">
@@ -1862,7 +1861,7 @@ function renderMenuReport(data) {
             </div>
         </details>` : ''}
 
-        ${dishRows ? `
+        ${dishRows ? html`
         <details open class="sync-details">
             <summary>新建立的 ${s.newDishes} 道菜色</summary>
             <div class="table-scroll">
@@ -1874,7 +1873,7 @@ function renderMenuReport(data) {
             </p>
         </details>` : ''}
 
-        ${(data.created || []).length ? `
+        ${(data.created || []).length ? html`
         <details class="sync-details">
             <summary>新增的 ${s.created} 天</summary>
             <div class="table-scroll">
@@ -1883,7 +1882,7 @@ function renderMenuReport(data) {
             </div>
         </details>` : ''}
 
-        ${(data.updated || []).length ? `
+        ${(data.updated || []).length ? html`
         <details class="sync-details">
             <summary>更新的 ${s.updated} 天</summary>
             <div class="table-scroll">
@@ -1892,7 +1891,7 @@ function renderMenuReport(data) {
             </div>
         </details>` : ''}
 
-        ${closedRows ? `
+        ${closedRows ? html`
         <details class="sync-details">
             <summary>不供餐的 ${s.closed} 天</summary>
             <div class="table-scroll">
@@ -1900,7 +1899,7 @@ function renderMenuReport(data) {
             <tbody>${closedRows}</tbody></table>
             </div>
         </details>` : ''}
-    `;
+    `);
 }
 
 // ============================================================
@@ -1926,7 +1925,7 @@ const RULE_LABELS = {
 function ruleInput(path, value, def) {
     const [label, unit] = RULE_LABELS[path] || [path, ''];
     const changed = Number(value) !== Number(def);
-    return `
+    return html`
         <label class="rule-row ${changed ? 'changed' : ''}">
             <span class="rule-label">${label}</span>
             <input type="number" step="any" data-rule="${path}" value="${value}">
@@ -1941,15 +1940,15 @@ function renderCoinRules() {
     const v = coinRulesState.values;
     const d = coinRulesState.defaults;
 
-    const scalar = Object.keys(RULE_LABELS).map((path) => {
+    const scalar = html.join(Object.keys(RULE_LABELS).map((path) => {
         // 取不到就退回預設值，否則面板會整塊炸掉
         const at = (obj) => path.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), obj);
         const cur = at(v);
         const def = at(d);
         return ruleInput(path, cur === undefined ? def : cur, def);
-    }).join('');
+    }));
 
-    box.innerHTML = `<div class="rule-group">${scalar}</div>`;
+    setHtml(box, html`<div class="rule-group">${scalar}</div>`);
 }
 
 /** 從表單讀回使用者填的值，組成後端要的巢狀結構。 */
@@ -1970,13 +1969,13 @@ async function loadCoinRules() {
     try {
         const data = await apiRequest('/admin/coin-rules', 'GET');
         if (!data.success) {
-            box.innerHTML = `<p>${escapeText(data.message || '載入失敗')}</p>`;
+            setHtml(box, html`<p>${data.message || '載入失敗'}</p>`);
             return;
         }
         coinRulesState = { values: data.values, defaults: data.defaults };
         renderCoinRules();
     } catch (error) {
-        box.innerHTML = '<p>載入失敗</p>';
+        setHtml(box, html`<p>載入失敗</p>`);
     }
 }
 
@@ -2058,34 +2057,34 @@ async function loadShopItems() {
         if (!container) return;
 
         if (!data.success || !data.items || data.items.length === 0) {
-            container.innerHTML = '<p>目前沒有可兌換的商品</p>';
+            setHtml(container, html`<p>目前沒有可兌換的商品</p>`);
             applyShopState(data.shopEnabled, data.shopClosedReason);
             applyLotteryState(data.lotteryEnabled, data.lotteryClosedReason);
             return;
         }
 
-        container.innerHTML = data.items.map(item => {
+        setHtml(container, html.join(data.items.map(item => {
             const stockText = item.stock === null || item.stock === undefined
                 ? '剩餘：無限'
                 : `剩餘：${item.stock}`;
 
-            return `
+            return html`
                 <div class="gift">
-                    <h3>${escapeText(item.name)}</h3>
-                    <p>${escapeText(item.description || '')}</p>
+                    <h3>${item.name}</h3>
+                    <p>${item.description || ''}</p>
                     <p>需要：${item.cost} ESG 幣</p>
                     <p class="stock">${stockText}</p>
-                    <button data-action="buyItem" data-item-id="${escapeAttr(item.itemId)}" data-name="${escapeAttr(item.name)}">兌換</button>
+                    <button data-action="buyItem" data-item-id="${item.itemId}" data-name="${item.name}">兌換</button>
                 </div>
             `;
-        }).join('');
+        })));
 
         applyShopState(data.shopEnabled, data.shopClosedReason);
         applyLotteryState(data.lotteryEnabled, data.lotteryClosedReason);
     } catch (error) {
         console.error('載入商城失敗:', error);
         const container = document.getElementById('shopList');
-        if (container) container.innerHTML = '<p>載入商城失敗</p>';
+        if (container) setHtml(container, html`<p>載入商城失敗</p>`);
     }
 }
 
@@ -2147,11 +2146,11 @@ function displaySurveyResult(favorite, hate) {
     if (!display) return;
 
     const today = new Date().toLocaleDateString('zh-TW');
-    display.innerHTML = `
+    setHtml(display, html`
         <h3>📝 本次問卷結果（${today}）</h3>
         <p><strong>最喜歡：</strong> ${favorite}</p>
         <p><strong>最不喜歡：</strong> ${hate}</p>
-    `;
+    `);
 }
 
 async function submitSurvey(){
@@ -2279,9 +2278,9 @@ function skipIntro() {
 function openLottery(){
     if (lotteryClosedText) { toast('🚧 ' + lotteryClosedText); return; }
     document.getElementById("lotteryModal").style.display = "block";
-    document.getElementById("lotteryResult").innerHTML = "";
+    document.getElementById("lotteryResult").textContent = '';
     const effectsDiv = document.getElementById("lotteryEffects");
-    if (effectsDiv) effectsDiv.innerHTML = "";
+    if (effectsDiv) effectsDiv.textContent = '';
 }
 
 /** 抽獎特效：清掉畫面上的特效並取消還沒到的清除計時。 */
@@ -2290,14 +2289,14 @@ function clearLotteryEffects() {
     clearTimeout(lotteryFxTimer);
     lotteryFxTimer = null;
     const fx = document.getElementById('lotteryEffects');
-    if (fx) fx.innerHTML = '';
+    if (fx) fx.textContent = '';
 }
 
 function closeLottery(){
     clearLotteryEffects();
     document.getElementById("lotteryModal").style.display = "none";
     const effectsDiv = document.getElementById("lotteryEffects");
-    if (effectsDiv) effectsDiv.innerHTML = "";
+    if (effectsDiv) effectsDiv.textContent = '';
 }
 
 let spinning = false;
@@ -2311,7 +2310,7 @@ async function spinLottery(){
 
     const resultDiv = document.getElementById("lotteryResult");
     const effectsDiv = document.getElementById("lotteryEffects");
-    resultDiv.innerHTML = "<div class='spinning'>🎰 抽獎中...</div>";
+    setHtml(resultDiv, html`<div class='spinning'>🎰 抽獎中...</div>`);
     clearLotteryEffects();
 
     try {
@@ -2321,7 +2320,7 @@ async function spinLottery(){
         if (!data.success) {
             await loadUserData();
             toast(data.message || '❌ 抽獎失敗');
-            resultDiv.innerHTML = '';
+            resultDiv.textContent = '';
             return;
         }
 
@@ -2331,20 +2330,18 @@ async function spinLottery(){
         const typeLabel = data.prize.typeLabel || ({ grand: '大獎', rare: '稀有獎', small: '小獎' })[prizeType];
         const congrats = prizeType === 'grand' ? '✨ 恭喜抽中大獎 ✨' : '🎉 恭喜中獎';
         if (effectsDiv) {
-            effectsDiv.innerHTML = prizeType === 'grand'
-                ? '<div class="light-pillar"></div><div class="impact grand-hit"></div>'
-                : prizeType === 'rare' ? '<div class="meteor fly"></div><div class="impact rare-hit"></div>' : '';
+            setHtml(effectsDiv, prizeType === 'grand' ? html`<div class="light-pillar"></div><div class="impact grand-hit"></div>` : prizeType === 'rare' ? html`<div class="meteor fly"></div><div class="impact rare-hit"></div>` : '');
             // 特效只播一次：播完就整個清掉，不留在畫面上擋住結果或按鈕
             lotteryFxTimer = setTimeout(clearLotteryEffects, prizeType === 'grand' ? 4200 : 2600);
         }
-        resultDiv.innerHTML = `
+        setHtml(resultDiv, html`
             <div class="prize-result ${prizeType}">
                 <div class="lottery-congrats">${congrats}</div>
-                <div class="prize-name">${escapeText(data.prize.name)}</div>
-                <div class="prize-type">${escapeText(typeLabel)}</div>
+                <div class="prize-name">${data.prize.name}</div>
+                <div class="prize-type">${typeLabel}</div>
                 <div class="prize-balance">ESG 餘額：${Number(data.remainingCoin) || 0}</div>
                 <p class="prize-claim">獎品請找老師或管理員領取，可以在「我的獎品」看狀態。</p>
-            </div>`;
+            </div>`);
         if (prizeType === 'grand') loadLotteryAnnouncement();
 
         // 同步 ESG 餘額（僅扣除抽獎成本，不返還獎品價值）
@@ -2355,7 +2352,7 @@ async function spinLottery(){
     } catch (error) {
         console.error('抽獎失敗:', error);
         toast('❌ 抽獎失敗，請稍後再試');
-        resultDiv.innerHTML = '';
+        resultDiv.textContent = '';
     } finally {
         spinning = false;
     }
@@ -2378,9 +2375,7 @@ async function loadLotteryAnnouncement() {
         if (key === dismissedAnnouncement) return;
 
         // 名字在後端就遮好了（得獎的本人看全名），這裡只負責跳脫
-        banner.innerHTML = `<span>🎊 恭喜 <strong>${escapeText(a.displayName)}</strong> 抽到 `
-            + `<strong>${escapeText(a.prizeName)}</strong>！全站慶祝！ 🎊</span>`
-            + '<button type="button" class="ann-close" data-action="dismissAnnouncement" aria-label="關閉公告">×</button>';
+        setHtml(banner, html`<span>🎊 恭喜 <strong>${a.displayName}</strong> 抽到 <strong>${a.prizeName}</strong>！全站慶祝！ 🎊</span><button type="button" class="ann-close" data-action="dismissAnnouncement" aria-label="關閉公告">×</button>`);
         banner.dataset.key = key;
         banner.classList.remove('hidden');
         banner.classList.add('global-announcement');
@@ -2587,8 +2582,8 @@ async function loadRoleData() {
 
 /** 級距 → 顏色標記（光盤綠、剩一點淺綠、剩不少與一半以上橘）。 */
 function plateBadge(scan) {
-    if (!scan) return '<span class="badge badge-muted">還沒拍</span>';
-    return `<span class="badge badge-${escapeAttr(scan.level)}">${escapeText(scan.label)}</span>`;
+    if (!scan) return html`<span class="badge badge-muted">還沒拍</span>`;
+    return html`<span class="badge badge-${scan.level}">${scan.label}</span>`;
 }
 
 async function loadClassPlates() {
@@ -2601,36 +2596,36 @@ async function loadClassPlates() {
     try {
         const data = await apiRequest('/plate/class' + (date ? `?date=${encodeURIComponent(date)}` : ''), 'GET');
         if (!data.success) {
-            list.innerHTML = `<p class="field-hint">${escapeText(data.message || '載入失敗')}</p>`;
-            if (summary) summary.innerHTML = '';
+            setHtml(list, html`<p class="field-hint">${data.message || '載入失敗'}</p>`);
+            if (summary) summary.textContent = '';
             return;
         }
         const s = data.summary || {};
         const label = (lv) => ((data.tiers || []).find((t) => t.level === lv) || {}).label || lv;
         if (summary) {
-            summary.innerHTML = `
+            setHtml(summary, html`
                 <div class="stat"><span class="stat-n">${s.scanned || 0}<small>/${s.total || 0}</small></span><span>已拍</span></div>
-                ${['clean', 'little', 'half', 'most'].map((lv) => `
-                <div class="stat stat-${lv}"><span class="stat-n">${s[lv] || 0}</span><span>${escapeText(label(lv))}</span></div>`).join('')}`;
+                ${html.join(['clean', 'little', 'half', 'most'].map((lv) => html`
+                <div class="stat stat-${lv}"><span class="stat-n">${s[lv] || 0}</span><span>${label(lv)}</span></div>`))}`);
         }
         if (!data.rows.length) {
-            list.innerHTML = '<p class="field-hint">這個班級還沒有學生</p>';
+            setHtml(list, html`<p class="field-hint">這個班級還沒有學生</p>`);
             return;
         }
-        list.innerHTML = `
+        setHtml(list, html`
             <div class="table-scroll"><table class="data-table">
                 <thead><tr><th>座號</th><th>姓名</th><th>結果</th><th class="num">剩餘</th></tr></thead>
-                <tbody>${data.rows.map((r) => `
+                <tbody>${html.join(data.rows.map((r) => html`
                     <tr>
-                        <td>${escapeText(r.seatNo || '—')}</td>
-                        <td>${escapeText(r.displayName)}${r.isLunchLeader ? ' <span class="badge badge-leader">午餐長</span>' : ''}</td>
+                        <td>${r.seatNo || '—'}</td>
+                        <td>${r.displayName}${r.isLunchLeader ? html` <span class="badge badge-leader">午餐長</span>` : ''}</td>
                         <td>${plateBadge(r.scan)}</td>
-                        <td class="num">${r.scan ? r.scan.leftoverPct + '%' : '—'}</td>
-                    </tr>`).join('')}
+                        <td class="num">${r.scan ? html`${r.scan.leftoverPct}%` : '—'}</td>
+                    </tr>`))}
                 </tbody>
-            </table></div>`;
+            </table></div>`);
     } catch (error) {
-        list.innerHTML = '<p class="field-hint">載入失敗，請稍後再試</p>';
+        setHtml(list, html`<p class="field-hint">載入失敗，請稍後再試</p>`);
     }
 }
 
@@ -2651,24 +2646,23 @@ async function loadRecordToday() {
     try {
         const data = await apiRequest('/record/today', 'GET');
         if (!data.success) {
-            statusBox.innerHTML = `<p>${escapeText(data.message || '無法載入今日紀錄')}</p>`;
+            setHtml(statusBox, html`<p>${data.message || '無法載入今日紀錄'}</p>`);
             if (startBtn) startBtn.classList.add('hidden');
             return;
         }
         if (data.status === 'none') {
             recordSession = null;
-            statusBox.innerHTML = `<p>${escapeText(data.message || '今日尚未開始紀錄')}</p>`;
+            setHtml(statusBox, html`<p>${data.message || '今日尚未開始紀錄'}</p>`);
             if (startBtn) startBtn.classList.toggle('hidden', !data.menuReady);
             renderRecordSummary();
             return;
         }
         recordSession = data.session;
         if (startBtn) startBtn.classList.add('hidden');
-        statusBox.innerHTML = `<p>${escapeText(recordSession.date)}　供餐 ${recordSession.servings} 份　`
-            + `狀態：${recordSession.status === 'done' ? '已完成' : '進行中'}</p>`;
+        setHtml(statusBox, html`<p>${recordSession.date}　供餐 ${recordSession.servings} 份　狀態：${recordSession.status === 'done' ? '已完成' : '進行中'}</p>`);
         renderRecordSummary();
     } catch (error) {
-        statusBox.innerHTML = '<p>無法載入今日紀錄</p>';
+        setHtml(statusBox, html`<p>無法載入今日紀錄</p>`);
     }
 }
 
@@ -2693,19 +2687,17 @@ function renderRecordSummary() {
     const s = recordSession && recordSession.summary;
     const p = (recordSession && recordSession.progress) || {};
 
-    if (!recordSession) { box.innerHTML = ''; return; }
+    if (!recordSession) { box.textContent = ''; return; }
     if (recordSession.status === 'done' && s) {
-        box.innerHTML = `
+        setHtml(box, html`
             <div class="record-summary">
                 <p>今日全班剩食 <strong>${Math.round(s.totalG)}</strong> g
                    （人均 ${recordSession.wastePerCapitaG == null ? '—' : recordSession.wastePerCapitaG} g）
                    耗損 <strong>${s.totalCost}</strong> 元　碳排 <strong>${s.totalCo2e}</strong> kgCO₂e</p>
-            </div>`;
+            </div>`);
         return;
     }
-    box.innerHTML = p.total > 0 && p.done === p.total
-        ? '<button data-action="finalizeRecord" class="auth-btn">完成今日紀錄</button>'
-        : '<p class="field-hint">每道菜都量完才能完成今日紀錄。</p>';
+    setHtml(box, p.total > 0 && p.done === p.total ? html`<button data-action="finalizeRecord" class="auth-btn">完成今日紀錄</button>` : html`<p class="field-hint">每道菜都量完才能完成今日紀錄。</p>`);
 }
 
 async function finalizeRecord() {
@@ -2764,7 +2756,7 @@ async function loadPlateToday() {
     try {
         const data = await apiRequest('/plate/today', 'GET');
         if (!data.success) {
-            box.innerHTML = `<p class="field-hint">${escapeText(data.message || '載入失敗')}</p>`;
+            setHtml(box, html`<p class="field-hint">${data.message || '載入失敗'}</p>`);
             return;
         }
         renderPlateTiers(data.tiers || []);
@@ -2772,7 +2764,7 @@ async function loadPlateToday() {
         renderPlateViewer(data);
         renderPlate(data.scan, data);
     } catch (error) {
-        box.innerHTML = '<p class="field-hint">載入失敗</p>';
+        setHtml(box, html`<p class="field-hint">載入失敗</p>`);
     }
 }
 
@@ -2786,12 +2778,12 @@ function signedCoins(n) {
 function renderPlateTiers(tiers) {
     const box = document.getElementById('plateTiers');
     if (!box || !tiers.length) return;
-    box.innerHTML = tiers.map((t) => `
-        <div class="tier tier-${escapeAttr(t.level)}">
-            <span class="tier-label">${escapeText(t.label)}</span>
+    setHtml(box, html.join(tiers.map((t) => html`
+        <div class="tier tier-${t.level}">
+            <span class="tier-label">${t.label}</span>
             <span class="tier-range">${t.minPct}–${t.maxPct}%</span>
             <span class="tier-reward ${t.reward < 0 ? 'minus' : ''}">${signedCoins(t.reward)}</span>
-        </div>`).join('');
+        </div>`)));
 }
 
 function renderPlateRecent(stats) {
@@ -2820,8 +2812,7 @@ function renderPlate(scan, ctx) {
     const btn = document.getElementById('plateBtn');
     if (!box) return;
     if (currentUser && currentUser.role === 'parent') {
-        box.innerHTML = scan ? plateFeedbackHtml(scan)
-            : `<p class="field-hint">${ctx.served ? '⏳ 孩子今天還沒拍餐盤' : '今天沒有供餐'}</p>`;
+        setHtml(box, scan ? plateFeedbackHtml(scan) : html`<p class="field-hint">${ctx.served ? '⏳ 孩子今天還沒拍餐盤' : '今天沒有供餐'}</p>`);
         return;
     }
     plateState = {
@@ -2841,24 +2832,24 @@ function renderPlate(scan, ctx) {
     }
 
     if (!scan) {
-        box.innerHTML = `<p class="field-hint">${escapeText(blocked || '吃完後拍一張，看看今天剩多少。')}</p>`;
+        setHtml(box, html`<p class="field-hint">${blocked || '吃完後拍一張，看看今天剩多少。'}</p>`);
         return;
     }
 
-    box.innerHTML = plateFeedbackHtml(scan);
+    setHtml(box, plateFeedbackHtml(scan));
 }
 
 /** 餐盤結果的回饋框（學生與家長共用）。 */
 function plateFeedbackHtml(scan) {
     const f = scan.feedback || {};
-    return `
-        <div class="plate-feedback ${escapeAttr(f.level || '')}">
-            <p class="plate-title">${escapeText(f.title || '')}
-                ${scan.coinsAwarded ? `<span class="plate-coins ${scan.coinsAwarded < 0 ? 'minus' : ''}">ESG ${signedCoins(scan.coinsAwarded)}</span>` : ''}</p>
-            <p>${escapeText(f.message || '')}</p>
-            <p class="field-hint">剩約 ${scan.leftoverPct}%（${escapeText(scan.label || '')}）
+    return html`
+        <div class="plate-feedback ${f.level || ''}">
+            <p class="plate-title">${f.title || ''}
+                ${scan.coinsAwarded ? html`<span class="plate-coins ${scan.coinsAwarded < 0 ? 'minus' : ''}">ESG ${signedCoins(scan.coinsAwarded)}</span>` : ''}</p>
+            <p>${f.message || ''}</p>
+            <p class="field-hint">剩約 ${scan.leftoverPct}%（${scan.label || ''}）
                 ${scan.source === 'admin' ? '　管理員已更正' : ''}
-                ${scan.stub ? '　<strong>（開發用假結果，模型尚未接上）</strong>' : ''}</p>
+                ${scan.stub ? html`　<strong>（開發用假結果，模型尚未接上）</strong>` : ''}</p>
         </div>`;
 }
 
@@ -2979,7 +2970,7 @@ async function loadSupportDishes(opts) {
     try {
         const data = await apiRequest('/support/dishes', 'GET');
         if (!data.success) {
-            box.innerHTML = `<p>${escapeText(data.message || '載入失敗')}</p>`;
+            setHtml(box, html`<p>${data.message || '載入失敗'}</p>`);
             supportState.hasShortage = false;
             syncSupportPolling();
             return;
@@ -2991,27 +2982,27 @@ async function loadSupportDishes(opts) {
         supportState.awaitingHelp = Number(summary.awaitingHelp || 0);
 
         if (!data.dishes.length) {
-            box.innerHTML = `<p>${escapeText(data.message || '今天還沒有紀錄')}</p>`;
+            setHtml(box, html`<p>${data.message || '今天還沒有紀錄'}</p>`);
             renderSupportMeta();
             syncSupportPolling();
             return;
         }
 
-        box.innerHTML = data.dishes.map((d) => `
+        setHtml(box, html.join(data.dishes.map((d) => html`
             <div class="dish-status ${d.shortage ? 'shortage' : ''}">
                 <div class="dish-status-head">
-                    <span>${escapeText(d.dishName)}</span>
+                    <span>${d.dishName}</span>
                     <span>剩 ${d.remainingPct}%（${d.leftoverG}g）</span>
                 </div>
                 <div class="dish-bar"><div class="dish-bar-fill" data-bar-width="${Math.min(100, d.remainingPct)}"></div></div>
                 ${renderCrossClass(d)}
             </div>
-        `).join('');
+        `)));
         applyBarSizes(box);
         renderSupportMeta();
         syncSupportPolling();
     } catch (error) {
-        box.innerHTML = '<p>載入失敗</p>';
+        setHtml(box, html`<p>載入失敗</p>`);
     } finally {
         supportState.loading = false;
         box.removeAttribute('aria-busy');
@@ -3030,30 +3021,23 @@ async function loadSupportDishes(opts) {
 function renderCrossClass(d) {
     const others = d.otherClasses || [];
     if (!others.length) {
-        return d.shortage
-            ? '<p class="field-hint">本班快吃完了，目前沒有其他班的紀錄——別班陸續記錄後會自動更新。</p>'
-            : '<p class="field-hint">其他班今天還沒記錄這道菜。</p>';
+        return d.shortage ? html`<p class="field-hint">本班快吃完了，目前沒有其他班的紀錄——別班陸續記錄後會自動更新。</p>` : html`<p class="field-hint">其他班今天還沒記錄這道菜。</p>`;
     }
 
     // 對方也低於門檻時要講明，免得白跑一趟
-    const label = (o) => `${escapeText(classText(o))} ${o.leftoverG}g`
-        + (o.shortage ? '<span class="offer-warn">（他們也快沒了）</span>' : '');
+    const label = (o) => html`${classText(o)} ${o.leftoverG}g${(o.shortage ? html`<span class="offer-warn">（他們也快沒了）</span>` : '')}`;
 
     const offers = others.filter((o) => o.canOffer);
     if (d.shortage) {
-        return offers.length
-            ? `<p class="dish-help">🤝 去這些班拿：${offers.map(label).join('、')}</p>`
-            : `<p class="field-hint">本班快吃完了，其他班也都只剩一點：`
-              + `${others.map(label).join('、')}</p>`;
+        return offers.length ? html`<p class="dish-help">🤝 去這些班拿：${html.join(offers.map(label), '、')}</p>` : html`<p class="field-hint">本班快吃完了，其他班也都只剩一點：${html.join(others.map(label), '、')}</p>`;
     }
 
     const needy = others.filter((o) => o.shortage);
     if (needy.length) {
-        return `<p class="dish-share">💪 本班還有，這些班缺：`
-             + `${needy.map((o) => `${escapeText(classText(o))}只剩 ${o.leftoverG}g`).join('、')}</p>`;
+        return html`<p class="dish-share">💪 本班還有，這些班缺：${html.join(needy.map((o) => html`${classText(o)}只剩 ${o.leftoverG}g`), '、')}</p>`;
     }
-    return `<p class="dish-other">其他班：${others.map((o) =>
-        `${escapeText(classText(o))} ${o.leftoverG}g`).join('、')}</p>`;
+    return html`<p class="dish-other">其他班：${html.join(others.map((o) =>
+        html`${classText(o)} ${o.leftoverG}g`), '、')}</p>`;
 }
 
 /** 在卡片上顯示資料截至時間與輪詢狀態。 */
@@ -3079,24 +3063,21 @@ async function loadChildStatus() {
     try {
         const data = await apiRequest('/parent/child-status', 'GET');
         if (!data.success) {
-            box.innerHTML = `<p>${escapeText(data.message || '無法載入孩子資料')}</p>`;
+            setHtml(box, html`<p>${data.message || '無法載入孩子資料'}</p>`);
             return;
         }
         const c = data.child;
         const p = data.todayPlate;
-        const state = p
-            ? `<span class="badge badge-${escapeAttr(p.level)}">${escapeText(p.label)}</span>　剩約 ${p.leftoverPct}%`
-                + (p.coinsAwarded > 0 ? `，得到 ESG +${p.coinsAwarded}` : p.coinsAwarded < 0 ? `，扣了 ESG ${-p.coinsAwarded}` : '')
-            : '<span class="status-pending">⏳ 孩子今天還沒拍餐盤</span>';
+        const state = p ? html`<span class="badge badge-${p.level}">${p.label}</span>　剩約 ${p.leftoverPct}%${(p.coinsAwarded > 0 ? `，得到 ESG +${p.coinsAwarded}` : p.coinsAwarded < 0 ? `，扣了 ESG ${-p.coinsAwarded}` : '')}` : html`<span class="status-pending">⏳ 孩子今天還沒拍餐盤</span>`;
         const s = data.stats || {};
 
-        box.innerHTML = `
-            <p><strong>${escapeText(c.displayName)}</strong>　${escapeText(classText(c))} ${escapeText(c.seatNo || '')} 號</p>
+        setHtml(box, html`
+            <p><strong>${c.displayName}</strong>　${classText(c)} ${c.seatNo || ''} 號</p>
             <p>今天：${state}</p>
             <p>孩子目前 ESG 幣 ${c.coins.ESG}</p>
             <p class="field-hint">近 ${s.days || 7} 天拍了 ${s.scannedDays || 0} 天，光盤 ${s.cleanDays || 0} 天</p>
-            ${data.classDishesToday.length ? `<p class="field-hint">今天全班剩餘：${data.classDishesToday.map((d) => `${escapeText(d.dishName)} ${d.remainingPct}%`).join('、')}</p>` : ''}
-        `;
+            ${data.classDishesToday.length ? html`<p class="field-hint">今天全班剩餘：${html.join(data.classDishesToday.map((d) => html`${d.dishName} ${d.remainingPct}%`), '、')}</p>` : ''}
+        `);
         signInRewardNow = Number(data.signInReward) || 0;
         const btn = document.getElementById('parentSignInBtn');
         if (btn && data.signedInToday) {
@@ -3106,7 +3087,7 @@ async function loadChildStatus() {
             btn.textContent = signInLabel();
         }
     } catch (error) {
-        box.innerHTML = '<p>無法載入孩子資料</p>';
+        setHtml(box, html`<p>無法載入孩子資料</p>`);
     }
 }
 
@@ -3183,18 +3164,18 @@ async function renderStatSection(section) {
     const line = document.getElementById(cfg.line);
     if (!bars) return;
     markStatRange(section, st.range);
-    if (!st.data) bars.innerHTML = '<p>載入中...</p>';
+    if (!st.data) setHtml(bars, html`<p>載入中...</p>`);
     let data;
     try {
         data = await gradeStats(st.range);
     } catch (error) {
-        bars.innerHTML = '<p>載入失敗</p>';
+        setHtml(bars, html`<p>載入失敗</p>`);
         return;
     }
     if (!data.success) {
         st.data = null;
-        bars.innerHTML = `<p>${escapeText(data.message || '載入失敗')}</p>`;
-        if (line) line.innerHTML = '';
+        setHtml(bars, html`<p>${data.message || '載入失敗'}</p>`);
+        if (line) line.textContent = '';
         if (section === 'leftover') renderTrendToday(null);
         return;
     }
@@ -3202,8 +3183,8 @@ async function renderStatSection(section) {
     if (!statState.grade && data.grade) statState.grade = data.grade;
     st.data = data;
     if (!data.classes.length) {
-        bars.innerHTML = '<p>這個年級還沒有班級</p>';
-        if (line) line.innerHTML = '';
+        setHtml(bars, html`<p>這個年級還沒有班級</p>`);
+        if (line) line.textContent = '';
         if (section === 'leftover') renderTrendToday(null);
         return;
     }
@@ -3232,7 +3213,7 @@ function fillStatGrades(grades, current) {
     const wrap = document.getElementById('statGradeWrap');
     const sel = document.getElementById('statGrade');
     if (!wrap || !sel) return;
-    sel.innerHTML = grades.map((g) => `<option value="${escapeAttr(g)}" ${g === current ? 'selected' : ''}>${escapeText(g)} 年級</option>`).join('');
+    setHtml(sel, html.join(grades.map((g) => html`<option value="${g}" ${g === current ? 'selected' : ''}>${g} 年級</option>`)));
     wrap.classList.toggle('hidden', grades.length === 0);
 }
 
@@ -3246,21 +3227,17 @@ function renderStatBars(section) {
         .concat([{ id: STAT_AVG, label: '平均', full: data.average.label, v: data.average[section].avg, avg: true }]);
     const max = cfg.max || Math.max(1, ...cols.map((c) => c.v || 0));
     const days = data.dates.length;
-    box.innerHTML = `<div class="sbar-plot" role="group" aria-label="${escapeAttr(`${data.gradeLabel || ''}各班近 ${days} 天的${cfg.name}，點一班看每天的變化`)}">`
-        + cols.map((c) => {
+    setHtml(box, html`<div class="sbar-plot" role="group" aria-label="${`${data.gradeLabel || ''}各班近 ${days} 天的${cfg.name}，點一班看每天的變化`}">${html.join(cols.map((c) => {
             const h = c.v === null ? 0 : Math.max(3, Math.round((c.v / max) * 100));
             const on = st.selected === c.id;
-            return `<button type="button" class="sbar-col${c.avg ? ' avg' : ''}${c.mine ? ' mine' : ''}${on ? ' selected' : ''}"
-                        data-action="selectStatClass" data-section="${section}" data-class="${escapeAttr(c.id)}"
-                        aria-pressed="${on}" title="${escapeAttr(`${c.full}：${statFmt(section, c.v)}（點一下看每天的變化）`)}">
+            return html`<button type="button" class="sbar-col${c.avg ? ' avg' : ''}${c.mine ? ' mine' : ''}${on ? ' selected' : ''}"
+                        data-action="selectStatClass" data-section="${section}" data-class="${c.id}"
+                        aria-pressed="${on}" title="${`${c.full}：${statFmt(section, c.v)}（點一下看每天的變化）`}">
                         <span class="sbar-v">${c.v === null ? '—' : (cfg.digits ? c.v : Math.round(c.v)) + (section === 'clean' ? '%' : '')}</span>
-                        <span class="sbar-track">${c.v === null
-                            ? '<span class="sbar none" title="沒有資料"></span>'
-                            : `<span class="sbar" data-bar-height="${h}"></span>`}</span>
-                        <span class="sbar-x">${escapeText(c.label)}${c.mine ? '<small>本班</small>' : ''}</span>
+                        <span class="sbar-track">${c.v === null ? html`<span class="sbar none" title="沒有資料"></span>` : html`<span class="sbar" data-bar-height="${h}"></span>`}</span>
+                        <span class="sbar-x">${c.label}${c.mine ? html`<small>本班</small>` : ''}</span>
                     </button>`;
-        }).join('')
-        + '</div>';
+        }))}</div>`);
     applyBarSizes(box);
 }
 
@@ -3306,13 +3283,11 @@ function renderStatLine(section) {
     const who = row ? row.classLabel : avgLabel;
     const title = `${who}・近 ${data.dates.length} 天每天的${cfg.name}`;
     if (series.every((s) => s.values.every((v) => v === null))) {
-        box.innerHTML = `<p class="stat-line-title">${escapeText(title)}</p><p class="field-hint">這段期間還沒有資料</p>`;
+        setHtml(box, html`<p class="stat-line-title">${title}</p><p class="field-hint">這段期間還沒有資料</p>`);
         return;
     }
     const max = cfg.max || statNiceMax(series.flatMap((s) => s.values));
-    box.innerHTML = `<p class="stat-line-title">${escapeText(title)}</p>`
-        + `<div class="cr-legend">${series.map((s) => `<span class="cr-key ${s.cls}">${escapeText(s.label)}</span>`).join('')}</div>`
-        + `<div class="cr-wrap">${statLineSvg(statWidth(section), data.dates, series, max, cfg, title)}</div>`;
+    setHtml(box, html`<p class="stat-line-title">${title}</p><div class="cr-legend">${html.join(series.map((s) => html`<span class="cr-key ${s.cls}">${s.label}</span>`))}</div><div class="cr-wrap">${statLineSvg(statWidth(section), data.dates, series, max, cfg, title)}</div>`);
 }
 
 /**
@@ -3339,14 +3314,13 @@ function statLineSvg(width, dates, series, max, cfg, label) {
     const f = (v) => Math.round(v * 10) / 10;
     const tick = (v) => `${Number(v.toFixed(2))}${cfg.unit === '%' ? '%' : ''}`;
 
-    const grid = [0, 1, 2, 3, 4].map((k) => (max * k) / 4).map((v) => `
+    const grid = html.join([0, 1, 2, 3, 4].map((k) => (max * k) / 4).map((v) => html`
         <line class="cr-grid" x1="${L}" x2="${W - R}" y1="${f(y(v))}" y2="${f(y(v))}"></line>
-        <text class="cr-ylab" x="${L - 6}" y="${f(y(v) + 4)}" text-anchor="end">${tick(v)}</text>`).join('');
+        <text class="cr-ylab" x="${L - 6}" y="${f(y(v) + 4)}" text-anchor="end">${tick(v)}</text>`));
     // 日期標籤從今天往回每隔 step 天標一個，至少隔 44px，30 天的圖不會擠成一團
     const step = Math.max(1, Math.ceil(n / Math.max(2, Math.floor((W - L - R) / 44))));
-    const xlab = dates.map((d, i) => ((n - 1 - i) % step === 0
-        ? `<text class="cr-xlab" x="${f(x(i))}" y="${H - 9}" text-anchor="middle">${statMd(d)}</text>` : '')).join('');
-    const unitLab = `<text class="cr-ylab" x="4" y="12">${escapeText(cfg.unit.trim())}</text>`;
+    const xlab = html.join(dates.map((d, i) => ((n - 1 - i) % step === 0 ? html`<text class="cr-xlab" x="${f(x(i))}" y="${H - 9}" text-anchor="middle">${statMd(d)}</text>` : '')));
+    const unitLab = html`<text class="cr-ylab" x="4" y="12">${cfg.unit.trim()}</text>`;
 
     const draw = (s) => {
         const segs = [];
@@ -3356,12 +3330,12 @@ function statLineSvg(width, dates, series, max, cfg, label) {
             cur.push([f(x(i)), f(y(v))]);
         });
         if (cur.length) segs.push(cur);
-        const lines = segs.filter((sg) => sg.length > 1)
-            .map((sg) => `<polyline class="cr-line ${s.cls}" points="${sg.map((q) => q.join(',')).join(' ')}"></polyline>`).join('');
-        const dots = s.values.map((v, i) => (v === null ? '' : `
+        const lines = html.join(segs.filter((sg) => sg.length > 1)
+            .map((sg) => html`<polyline class="cr-line ${s.cls}" points="${html.join(sg.map((q) => q.join(',')), ' ')}"></polyline>`));
+        const dots = html.join(s.values.map((v, i) => (v === null ? '' : html`
             <circle class="cr-dot ${s.cls}" cx="${f(x(i))}" cy="${f(y(v))}" r="${s.cls === 'class' ? 4 : 3.5}">
-                <title>${escapeText(s.tip(i, v))}</title></circle>`)).join('');
-        return lines + dots;
+                <title>${s.tip(i, v)}</title></circle>`)));
+        return html`${lines}${dots}`;
     };
     // 7 天的圖在第一條線（選到的班）的點上標數字；30 天太密就只靠滑過看。
     // 平均線的點剛好在正上方附近時，數字改放到點的下面，才不會疊在一起
@@ -3373,12 +3347,12 @@ function statLineSvg(width, dates, series, max, cfg, label) {
         const crowded = o !== null && o < yy && yy - o < 20;
         return crowded ? Math.min(H - B - 4, yy + 17) : Math.max(T + 10, yy - 9);
     };
-    const values = n <= 10 ? first.values.map((v, i) => (v === null ? '' : `
-        <text class="cr-val ${first.cls}" x="${f(x(i))}" y="${f(labelY(v, i))}" text-anchor="middle">${cfg.digits ? v : Math.round(v)}</text>`)).join('') : '';
+    const values = n <= 10 ? html.join(first.values.map((v, i) => (v === null ? '' : html`
+        <text class="cr-val ${first.cls}" x="${f(x(i))}" y="${f(labelY(v, i))}" text-anchor="middle">${cfg.digits ? v : Math.round(v)}</text>`))) : '';
 
-    return `<svg class="cr-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${escapeAttr(label)}">
+    return html`<svg class="cr-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${label}">
             ${grid}${xlab}${unitLab}
-            ${series.slice().reverse().map(draw).join('')}
+            ${html.join(series.slice().reverse().map(draw))}
             ${values}
         </svg>`;
 }
@@ -3402,13 +3376,11 @@ function renderTrendToday(t, label, isAverage) {
     const box = document.getElementById('trendToday');
     if (!box) return;
     box.className = 'trend-today';
-    if (!t) { box.innerHTML = ''; return; }
-    const head = `<div class="tt-head">今日剩餘量・${escapeText(label)}</div>`;
+    if (!t) { box.textContent = ''; return; }
+    const head = html`<div class="tt-head">今日剩餘量・${label}</div>`;
 
     if (t.perCapitaG === null) {
-        box.innerHTML = head + `<p class="tt-empty">${t.status === 'measuring'
-            ? '還在稱重，午餐長按下「完成紀錄」後就會算出今天的人均'
-            : '今天還沒有稱重紀錄'}</p>`;
+        setHtml(box, html`${head}<p class="tt-empty">${t.status === 'measuring' ? '還在稱重，午餐長按下「完成紀錄」後就會算出今天的人均' : '今天還沒有稱重紀錄'}</p>`);
         return;
     }
 
@@ -3421,11 +3393,11 @@ function renderTrendToday(t, label, isAverage) {
         versus = `較${when}（人均 ${c.perCapitaG} g）`;
         if (c.changePct === null) {
             tone = 'bad';                               // 上次 0 g、今天有剩：一定是變多，只是算不出百分比
-            chip = '<span class="tt-change up">增加</span>';
+            chip = html`<span class="tt-change up">增加</span>`;
         } else {
             tone = c.changePct > 0 ? 'bad' : 'good';
             const sign = c.changePct > 0 ? '+' : c.changePct < 0 ? '−' : '±';
-            chip = `<span class="tt-change ${c.changePct > 0 ? 'up' : 'down'}">${sign}${Math.abs(c.changePct)}%</span>`;
+            chip = html`<span class="tt-change ${c.changePct > 0 ? 'up' : 'down'}">${sign}${Math.abs(c.changePct)}%</span>`;
         }
     }
     if (tone) box.classList.add(tone);
@@ -3433,13 +3405,13 @@ function renderTrendToday(t, label, isAverage) {
     const scale = isAverage
         ? `已完成 ${t.classesDone} 班${t.classesMeasuring ? `，還有 ${t.classesMeasuring} 班在量` : ''}`
         : `全班共 ${Math.round(t.leftoverG)} g、${t.servings} 份`;
-    box.innerHTML = head + `
+    setHtml(box, html`${head}
         <div class="tt-main">
             <span class="tt-label">人均</span>
             <span class="tt-value">${t.perCapitaG}<small> g</small></span>
             ${chip}
         </div>
-        <p class="tt-sub">${versus}　·　${scale}</p>`;
+        <p class="tt-sub">${versus}　·　${scale}</p>`);
 }
 
 function setStatRange(el) {
@@ -3484,23 +3456,23 @@ let techBuckets = [];
 async function loadDevices() {
     const box = document.getElementById('techDeviceList');
     if (!box) return;
-    box.innerHTML = '<p>載入中...</p>';
+    setHtml(box, html`<p>載入中...</p>`);
     try {
         const [list, health] = await Promise.all([
             apiRequest('/tech/devices', 'GET'),
             apiRequest('/tech/health', 'GET')
         ]);
-        if (!list.success) { box.innerHTML = `<p>${escapeText(list.message || '載入失敗')}</p>`; return; }
+        if (!list.success) { setHtml(box, html`<p>${list.message || '載入失敗'}</p>`); return; }
         techBuckets = list.buckets || [];
         renderFleetHealth(list.summary, health);
 
         if (!list.devices.length) {
-            box.innerHTML = '<p>還沒有任何模組，先用上面的「註冊新模組」建立。</p>';
+            setHtml(box, html`<p>還沒有任何模組，先用上面的「註冊新模組」建立。</p>`);
             return;
         }
-        box.innerHTML = list.devices.map(renderDeviceCard).join('');
+        setHtml(box, html.join(list.devices.map(renderDeviceCard)));
     } catch (error) {
-        box.innerHTML = '<p>載入失敗</p>';
+        setHtml(box, html`<p>載入失敗</p>`);
     }
 }
 
@@ -3508,36 +3480,36 @@ function renderFleetHealth(summary, health) {
     const box = document.getElementById('techHealth');
     if (!box || !summary) return;
     const attention = (health && health.attention) || [];
-    box.innerHTML = `
+    setHtml(box, html`
         <p><strong>共 ${summary.total} 台</strong>　上線 ${summary.online}　離線 ${summary.offline}
            　未綁定 ${summary.unprovisioned}　停用 ${summary.disabled}</p>
         <p>近 24 小時讀數 ${health ? health.readingsLast24h : '-'} 筆
            ${summary.lowBattery ? `　⚠️ 低電量 ${summary.lowBattery} 台` : ''}
            ${summary.withAuthFailures ? `　⚠️ 憑證失敗 ${summary.withAuthFailures} 台` : ''}</p>
-        ${attention.length ? `<p class="dish-help">需要處理：${attention.map((a) =>
-            `${escapeText(a.deviceId)}（${escapeText(a.reasons.join('、'))}）`).join('　')}</p>` : ''}
-    `;
+        ${attention.length ? html`<p class="dish-help">需要處理：${html.join(attention.map((a) =>
+            html`${a.deviceId}（${a.reasons.join('、')}）`), '　')}</p>` : ''}
+    `);
 }
 
 function renderDeviceCard(d) {
     // 裝置自己回報的欄位（韌體、MAC、原因）與編號、標籤都可能被動過手腳：全部當文字
-    const id = escapeAttr(d.deviceId);
+    const id = d.deviceId;
     const state = d.status === 'disabled' ? '⛔ 已停用'
         : d.online ? '🟢 上線'
         : d.lastSeenAt ? '🔴 離線' : '⚪ 從未連線';
-    const bucketOptions = techBuckets.map((b) =>
-        `<option value="${escapeAttr(b.id)}" ${d.bucketId === b.id ? 'selected' : ''}>${escapeText(b.label)}</option>`).join('');
+    const bucketOptions = html.join(techBuckets.map((b) =>
+        html`<option value="${b.id}" ${d.bucketId === b.id ? 'selected' : ''}>${b.label}</option>`));
 
-    return `
+    return html`
         <div class="admin-row device-card ${d.provisioned ? '' : 'inactive'}">
             <div class="admin-row-main">
                 <strong>${id}</strong> ${state}
                 <span class="field-hint">
-                    ${d.provisioned ? `${escapeText(classText(d) || d.classId)} · ${escapeText(d.bucketLabel)}` : '⚠️ 尚未綁定班級／桶別'}
+                    ${d.provisioned ? html`${classText(d) || d.classId} · ${d.bucketLabel}` : '⚠️ 尚未綁定班級／桶別'}
                     　扣重 ${d.tareG}g　係數 ${Math.round(d.calibrationFactor * 100) / 100}
                     ${d.batteryPct != null ? `　電量 ${d.batteryPct}%` : ''}
                     ${d.rssi != null ? `　訊號 ${d.rssi}dBm` : ''}
-                    ${d.firmware ? `　韌體 ${escapeText(d.firmware)}` : ''}
+                    ${d.firmware ? html`　韌體 ${d.firmware}` : ''}
                 </span>
                 <span class="field-hint">
                     ${d.lastSeenAt ? `最後上線 ${new Date(d.lastSeenAt).toLocaleString('zh-TW')}` : '尚未上線'}
@@ -3546,7 +3518,7 @@ function renderDeviceCard(d) {
                 </span>
             </div>
             <div class="admin-row-actions device-actions">
-                <input type="text" class="inline-input" placeholder="班級ID" value="${escapeAttr(d.classId || '')}"
+                <input type="text" class="inline-input" placeholder="班級ID" value="${d.classId || ''}"
                        data-role="dev-class" data-device-id="${id}">
                 <select class="inline-input" data-role="dev-bucket" data-device-id="${id}">
                     <option value="">未指定桶別</option>${bucketOptions}
@@ -3556,7 +3528,7 @@ function renderDeviceCard(d) {
                 <button data-action="setTareManual" data-device-id="${id}" class="check-btn">設扣重</button>
                 <button data-action="setTareLatest" data-device-id="${id}" class="check-btn">空盆歸零</button>
                 <button data-action="showReadings" data-device-id="${id}" class="check-btn">最近讀數</button>
-                <button data-action="deleteDeviceRow" data-device-id="${escapeAttr(d.deviceId)}"
+                <button data-action="deleteDeviceRow" data-device-id="${d.deviceId}"
                         class="danger-btn">刪除</button>
             </div>
             <div class="device-readings hidden" id="readings-${id}"></div>
@@ -3580,8 +3552,7 @@ async function registerDevices() {
         }
         result.className = 'verify-result ok';
         // token 只會出現這一次，直接列出來讓技術員複製到燒錄工具
-        result.innerHTML = `✅ ${escapeText(data.message)}　<strong>${escapeText(data.warning)}</strong><br>` +
-            data.devices.map((x) => `<code>${escapeText(x.deviceId)}</code> → <code>${escapeText(x.token)}</code>`).join('<br>');
+        setHtml(result, html`✅ ${data.message}　<strong>${data.warning}</strong><br>${html.join(data.devices.map((x) => html`<code>${x.deviceId}</code> → <code>${x.token}</code>`), html`<br>`)}`);
         await loadDevices();
     } catch (error) {
         result.className = 'verify-result error';
@@ -3634,24 +3605,22 @@ async function showReadings(el) {
     if (!box) return;
     if (!box.classList.contains('hidden')) { box.classList.add('hidden'); return; }
     box.classList.remove('hidden');
-    box.innerHTML = '<p>載入中...</p>';
+    setHtml(box, html`<p>載入中...</p>`);
     try {
         const data = await apiRequest(`/tech/devices/${deviceId}/readings?limit=10`, 'GET');
         if (!data.success || !data.readings.length) {
-            box.innerHTML = '<p class="field-hint">這台還沒有讀數</p>';
+            setHtml(box, html`<p class="field-hint">這台還沒有讀數</p>`);
             return;
         }
-        box.innerHTML = '<div class="table-scroll"><table class="reading-table">'
-            + '<tr><th>時間</th><th>原始值</th><th>毛重</th><th>淨重</th></tr>' +
-            data.readings.map((r) => `
+        setHtml(box, html`<div class="table-scroll"><table class="reading-table"><tr><th>時間</th><th>原始值</th><th>毛重</th><th>淨重</th></tr>${html.join(data.readings.map((r) => html`
                 <tr class="${r.outOfRange ? 'out-of-range' : ''}">
                     <td>${r.receivedAt ? new Date(r.receivedAt).toLocaleTimeString('zh-TW') : '-'}</td>
                     <td>${r.raw ?? '-'}</td>
                     <td>${r.grossG}g</td>
                     <td>${r.netG}g${r.stable === false ? '（不穩）' : ''}</td>
-                </tr>`).join('') + '</table></div>';
+                </tr>`))}</table></div>`);
     } catch (error) {
-        box.innerHTML = '<p>載入失敗</p>';
+        setHtml(box, html`<p>載入失敗</p>`);
     }
 }
 

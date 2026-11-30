@@ -15,7 +15,8 @@
 //   公告     發布系統公告（全系統、年級、班級、個人，可含家長）與發布紀錄
 //   回報     系統問題回報：標記處理階段，已結案的從「全部」調出來
 //
-// 本檔依賴 app.js 的 apiRequest、escapeText、escapeAttr、ACTION_HANDLERS（同一個全域範圍）。
+// 本檔依賴 app.js 的 apiRequest、html、setHtml、ACTION_HANDLERS（同一個全域範圍）。
+// 寫 HTML 一律 setHtml(el, html`…${值}…`)：值會自動跳脫，不要再直接寫 innerHTML（CSP 的 Trusted Types 會擋）。
 
 const adminState = {
     tab: 'overview',
@@ -54,13 +55,13 @@ async function adminCall(method, path, body, { quiet = false } = {}) {
 }
 
 const opt = (value, label, selected) =>
-    `<option value="${escapeAttr(value)}" ${selected ? 'selected' : ''}>${escapeText(label)}</option>`;
+    html`<option value="${value}" ${selected ? 'selected' : ''}>${label}</option>`;
 
 const PLATE_LEVELS = [['clean', '光盤'], ['little', '剩一點'], ['half', '剩不少'], ['most', '剩一半以上']];
 
 /** 更正用的下拉：選了就送出，所以第一個是不動作的提示，最後是「清除」。 */
 function plateLevelOptions() {
-    return [['', '— 更正 —'], ...PLATE_LEVELS, ['__clear', '清除（可重拍）']].map(([v, l]) => opt(v, l)).join('');
+    return html.join([['', '— 更正 —'], ...PLATE_LEVELS, ['__clear', '清除（可重拍）']].map(([v, l]) => opt(v, l)));
 }
 
 // ── 分頁與刷新 ───────────────────────────────────────────────────
@@ -103,9 +104,9 @@ function resetAdminState() {
     document.querySelectorAll('.admin-pane').forEach((p) => p.classList.toggle('hidden', p.id !== 'adminPane-overview'));
     ['adminOverview', 'classPickerList', 'userResults', 'consistencyResult', 'balanceResult', 'userDrawerBody',
         'adminRewardList', 'adminNoticeList', 'adminReportList', 'noticePublishResult']
-        .forEach((id) => { const el = $id(id); if (el) el.innerHTML = ''; });
+        .forEach((id) => { const el = $id(id); if (el) el.textContent = ''; });
     const detail = $id('classDetail');
-    if (detail) detail.innerHTML = '<p class="empty-state">從班級清單選一個班</p>';
+    if (detail) setHtml(detail, html`<p class="empty-state">從班級清單選一個班</p>`);
     const search = $id('userSearch');
     if (search) search.value = '';
 }
@@ -137,7 +138,7 @@ async function adminTab(el) {
         await ensureClassList();
         const sel = $id('balanceClass');
         if (sel && !sel.options.length) {
-            sel.innerHTML = adminState.classes.map((c) => opt(c.classId, c.label)).join('');
+            setHtml(sel, html.join(adminState.classes.map((c) => opt(c.classId, c.label))));
         }
     }
 }
@@ -155,10 +156,10 @@ async function loadAdminOverviewPane() {
     const box = $id('adminOverview');
     if (!box) return;
     const data = await adminCall('GET', '/admin/overview', null, { quiet: true });
-    if (!data) { box.innerHTML = '<p class="field-hint">載入失敗</p>'; return; }
+    if (!data) { setHtml(box, html`<p class="field-hint">載入失敗</p>`); return; }
     const t = data.totals;
-    const roles = Object.entries(data.usersByRole || {})
-        .map(([r, n]) => `<div class="stat"><span class="stat-n">${n}</span><span>${escapeText((data.roleLabels || {})[r] || r)}</span></div>`).join('');
+    const roles = html.join(Object.entries(data.usersByRole || {})
+        .map(([r, n]) => html`<div class="stat"><span class="stat-n">${n}</span><span>${(data.roleLabels || {})[r] || r}</span></div>`));
 
     const byGrade = new Map();
     data.classes.forEach((c) => {
@@ -167,26 +168,26 @@ async function loadAdminOverviewPane() {
         byGrade.get(g).push(c);
     });
 
-    box.innerHTML = `
-        <p class="field-hint">${escapeText(data.date)} 的狀況</p>
+    setHtml(box, html`
+        <p class="field-hint">${data.date} 的狀況</p>
         <div class="stat-row">
             <div class="stat"><span class="stat-n">${t.weighed}<small>/${t.classes}</small></span><span>班已完成稱重</span></div>
             <div class="stat"><span class="stat-n">${t.plates}<small>/${t.students}</small></span><span>位學生拍了餐盤</span></div>
             ${roles}
         </div>
         <h4 class="section-title">各班今天</h4>
-        ${[...byGrade.entries()].map(([g, list]) => `
+        ${html.join([...byGrade.entries()].map(([g, list]) => html`
             <div class="picker-group">
-                <h5>${escapeText(g)} 年級</h5>
+                <h5>${g} 年級</h5>
                 <div class="chip-grid">
-                    ${list.map((c) => `
-                        <button class="class-chip" data-action="openClassFromOverview" data-class-id="${escapeAttr(c.classId)}">
-                            <strong>${escapeText(c.label)}</strong>
-                            <span class="dot dot-${escapeAttr(c.weighing)}">${WEIGH_LABEL[c.weighing] || c.weighing}</span>
+                    ${html.join(list.map((c) => html`
+                        <button class="class-chip" data-action="openClassFromOverview" data-class-id="${c.classId}">
+                            <strong>${c.label}</strong>
+                            <span class="dot dot-${c.weighing}">${WEIGH_LABEL[c.weighing] || c.weighing}</span>
                             <span class="chip-sub">餐盤 ${c.plates}/${c.students}</span>
-                        </button>`).join('')}
+                        </button>`))}
                 </div>
-            </div>`).join('') || '<p class="field-hint">還沒有任何班級，到「班級」新增。</p>'}`;
+            </div>`)) || html`<p class="field-hint">還沒有任何班級，到「班級」新增。</p>`}`);
 }
 
 async function openClassFromOverview(el) {
@@ -204,8 +205,7 @@ async function ensureClassList(force = false) {
         const sel = $id(id);
         if (!sel) return;
         const keep = sel.value;
-        sel.innerHTML = (withEmpty ? opt('', '（不指定）') : '')
-            + adminState.classes.map((c) => opt(c.classId, c.label)).join('');
+        setHtml(sel, html`${(withEmpty ? opt('', '（不指定）') : '')}${html.join(adminState.classes.map((c) => opt(c.classId, c.label)))}`);
         if (keep) sel.value = keep;
     };
     fill('newUserClass', true);
@@ -225,7 +225,7 @@ function renderClassPicker() {
     const list = adminState.classes.filter((c) => !q
         || c.label.toLowerCase().includes(q) || c.classId.toLowerCase().includes(q) || String(c.name).toLowerCase().includes(q));
     if (!list.length) {
-        box.innerHTML = `<p class="field-hint">${adminState.classes.length ? '沒有符合的班級' : '還沒有任何班級，按「＋ 新增」建立。'}</p>`;
+        setHtml(box, html`<p class="field-hint">${adminState.classes.length ? '沒有符合的班級' : '還沒有任何班級，按「＋ 新增」建立。'}</p>`);
         return;
     }
     const byGrade = new Map();
@@ -234,18 +234,18 @@ function renderClassPicker() {
         if (!byGrade.has(g)) byGrade.set(g, []);
         byGrade.get(g).push(c);
     });
-    box.innerHTML = [...byGrade.entries()].map(([g, cs]) => `
+    setHtml(box, html.join([...byGrade.entries()].map(([g, cs]) => html`
         <div class="picker-group">
-            <h5>${escapeText(g)} 年級</h5>
+            <h5>${g} 年級</h5>
             <div class="chip-grid compact">
-                ${cs.map((c) => `
+                ${html.join(cs.map((c) => html`
                     <button class="class-chip ${c.classId === adminState.classId ? 'active' : ''}"
-                            data-action="selectClass" data-class-id="${escapeAttr(c.classId)}">
-                        <strong>${escapeText(c.label)}</strong>
+                            data-action="selectClass" data-class-id="${c.classId}">
+                        <strong>${c.label}</strong>
                         <span class="chip-sub">${c.registered}/${c.headcount} 人${c.hasLeader ? '' : ' · 無午餐長'}</span>
-                    </button>`).join('')}
+                    </button>`))}
             </div>
-        </div>`).join('');
+        </div>`)));
 }
 
 function filterClassPicker() { renderClassPicker(); }
@@ -299,7 +299,7 @@ async function loadClassDetail() {
     const data = await adminCall('GET',
         `/admin/classes/${encodeURIComponent(adminState.classId)}?date=${adminState.date}`, null, { quiet: true });
     if (seq !== classDetailSeq) return;
-    if (!data) { box.innerHTML = '<p class="field-hint">載入失敗</p>'; return; }
+    if (!data) { setHtml(box, html`<p class="field-hint">載入失敗</p>`); return; }
     adminState.detail = data;
     if (!adminState.teachers) {
         const t = await adminCall('GET', '/admin/users?role=teacher&limit=50', null, { quiet: true });
@@ -314,17 +314,17 @@ function renderClassDetail(d) {
     const box = $id('classDetail');
     const c = d.class;
     const ps = d.plateSummary;
-    const teacherOpts = (adminState.teachers || [])
-        .map((t) => opt(t.userId, `${t.displayName}（${t.account || ''}）`, d.teacher && d.teacher.userId === t.userId)).join('');
-    const studentOpts = d.students.filter((s) => s.isActive)
-        .map((s) => opt(s.userId, `${s.seatNo || '--'} ${s.displayName}`, d.lunchLeader && d.lunchLeader.userId === s.userId)).join('');
+    const teacherOpts = html.join((adminState.teachers || [])
+        .map((t) => opt(t.userId, `${t.displayName}（${t.account || ''}）`, d.teacher && d.teacher.userId === t.userId)));
+    const studentOpts = html.join(d.students.filter((s) => s.isActive)
+        .map((s) => opt(s.userId, `${s.seatNo || '--'} ${s.displayName}`, d.lunchLeader && d.lunchLeader.userId === s.userId)));
 
-    box.innerHTML = `
+    setHtml(box, html`
         <header class="detail-head">
             <div>
-                <h3>${escapeText(c.label)}</h3>
-                <code class="row-id" title="綁定裝置、同步名冊時要用的 classId">${escapeText(c.classId)}</code>
-                <span class="field-hint">${escapeText(c.grade)} 年級 · 人數 ${c.headcount} · 已註冊 ${d.students.length}</span>
+                <h3>${c.label}</h3>
+                <code class="row-id" title="綁定裝置、同步名冊時要用的 classId">${c.classId}</code>
+                <span class="field-hint">${c.grade} 年級 · 人數 ${c.headcount} · 已註冊 ${d.students.length}</span>
             </div>
             <div class="detail-actions">
                 <button class="secondary-btn small" data-action="toggleClassEdit">編輯</button>
@@ -333,8 +333,8 @@ function renderClassDetail(d) {
         </header>
 
         <div id="classEditForm" class="inline-form hidden">
-            <label>年級 <input type="text" id="editClassGrade" value="${escapeAttr(c.grade)}"></label>
-            <label>班級名稱 <input type="text" id="editClassName" value="${escapeAttr(c.name)}"></label>
+            <label>年級 <input type="text" id="editClassGrade" value="${c.grade}"></label>
+            <label>班級名稱 <input type="text" id="editClassName" value="${c.name}"></label>
             <label>人數 <input type="number" id="editClassHeadcount" min="1" value="${c.headcount}"></label>
             <button data-action="saveClassEdit">儲存</button>
             <p class="field-hint">改年級或班名時，班上每個人帳號上的班名會一起更新。</p>
@@ -343,26 +343,26 @@ function renderClassDetail(d) {
         <div class="kv-grid">
             <div class="kv">
                 <span class="kv-label">導師</span>
-                <span class="kv-value">${d.teacher ? escapeText(d.teacher.displayName) + (d.teacher.account ? `<small>（${escapeText(d.teacher.account)}）</small>` : '') : '<em>未指定</em>'}</span>
+                <span class="kv-value">${d.teacher ? html`${d.teacher.displayName}${(d.teacher.account ? html`<small>（${d.teacher.account}）</small>` : '')}` : html`<em>未指定</em>`}</span>
                 <div class="kv-actions">
                     <select id="classTeacherPick">${opt('', '選擇老師…')}${teacherOpts}</select>
                     <button class="small" data-action="setClassTeacher">設為導師</button>
-                    ${d.teacher ? '<button class="secondary-btn small" data-action="clearClassTeacher">清除</button>' : ''}
+                    ${d.teacher ? html`<button class="secondary-btn small" data-action="clearClassTeacher">清除</button>` : ''}
                 </div>
             </div>
             <div class="kv">
                 <span class="kv-label">午餐長</span>
-                <span class="kv-value">${d.lunchLeader ? escapeText(d.lunchLeader.displayName) + (d.lunchLeader.account ? `<small>（${escapeText(d.lunchLeader.account)}）</small>` : '') : '<em>未指定</em>'}</span>
+                <span class="kv-value">${d.lunchLeader ? html`${d.lunchLeader.displayName}${(d.lunchLeader.account ? html`<small>（${d.lunchLeader.account}）</small>` : '')}` : html`<em>未指定</em>`}</span>
                 <div class="kv-actions">
                     <select id="classLeaderPick">${opt('', '選擇本班學生…')}${studentOpts}</select>
                     <button class="small" data-action="setClassLeader">設為午餐長</button>
-                    ${d.lunchLeader ? '<button class="secondary-btn small" data-action="clearClassLeader">清除</button>' : ''}
+                    ${d.lunchLeader ? html`<button class="secondary-btn small" data-action="clearClassLeader">清除</button>` : ''}
                 </div>
             </div>
         </div>
 
         <div class="date-bar">
-            <label>日期 <input type="date" id="classDate" value="${escapeAttr(d.date)}" max="${todayStr()}" data-change="changeClassDate"></label>
+            <label>日期 <input type="date" id="classDate" value="${d.date}" max="${todayStr()}" data-change="changeClassDate"></label>
             <span class="field-hint">稱重與餐盤都看這一天；可以補登過去的日期。</span>
         </div>
 
@@ -374,8 +374,8 @@ function renderClassDetail(d) {
         <section class="detail-block">
             <h4>📷 餐盤結果 <small>${ps.scanned}/${ps.total} 人已有結果</small></h4>
             <div class="stat-row compact">
-                ${[['clean', '光盤'], ['little', '剩一點'], ['half', '剩不少'], ['most', '剩一半以上']].map(([lv, l]) => `
-                    <div class="stat stat-${lv}"><span class="stat-n">${ps.byLevel[lv] || 0}</span><span>${l}</span></div>`).join('')}
+                ${html.join([['clean', '光盤'], ['little', '剩一點'], ['half', '剩不少'], ['most', '剩一半以上']].map(([lv, l]) => html`
+                    <div class="stat stat-${lv}"><span class="stat-n">${ps.byLevel[lv] || 0}</span><span>${l}</span></div>`))}
             </div>
             <p class="field-hint">辨識錯了或模型沒接上時，直接在名冊的「餐盤」欄選結果；幣會自動補或收回差額。</p>
         </section>
@@ -383,19 +383,19 @@ function renderClassDetail(d) {
         <section class="detail-block">
             <h4>👥 學生名冊 <small>${d.students.length} 人</small></h4>
             <div class="table-scroll"><table class="data-table roster-table">
-                <thead><tr><th>座號</th><th>姓名</th><th>帳號</th><th class="num">ESG</th><th>餐盤（${escapeText(d.date.slice(5))}）</th><th></th></tr></thead>
-                <tbody>${d.students.map((s) => `
+                <thead><tr><th>座號</th><th>姓名</th><th>帳號</th><th class="num">ESG</th><th>餐盤（${d.date.slice(5)}）</th><th></th></tr></thead>
+                <tbody>${html.join(d.students.map((s) => html`
                     <tr class="${s.isActive ? '' : 'inactive'}">
-                        <td>${escapeText(s.seatNo || '—')}</td>
-                        <td>${escapeText(s.displayName)}${s.isLunchLeader ? ' <span class="badge badge-leader">午餐長</span>' : ''}${s.isActive ? '' : ' <span class="badge badge-muted">停用</span>'}</td>
-                        <td>${escapeText(s.account || '')}</td>
+                        <td>${s.seatNo || '—'}</td>
+                        <td>${s.displayName}${s.isLunchLeader ? html` <span class="badge badge-leader">午餐長</span>` : ''}${s.isActive ? '' : html` <span class="badge badge-muted">停用</span>`}</td>
+                        <td>${s.account || ''}</td>
                         <td class="num">${s.esgCoin}</td>
                         <td>
-                            ${plateBadge(s.plate)}${s.plate ? ` <small>${s.plate.leftoverPct}%</small>` : ''}
-                            <select class="mini-select" data-change="quickPlate" data-user-id="${escapeAttr(s.userId)}" aria-label="更正餐盤結果">${plateLevelOptions()}</select>
+                            ${plateBadge(s.plate)}${s.plate ? html` <small>${s.plate.leftoverPct}%</small>` : ''}
+                            <select class="mini-select" data-change="quickPlate" data-user-id="${s.userId}" aria-label="更正餐盤結果">${plateLevelOptions()}</select>
                         </td>
-                        <td><button class="secondary-btn small" data-action="openUser" data-user-id="${escapeAttr(s.userId)}">管理</button></td>
-                    </tr>`).join('') || '<tr><td colspan="6">這個班級還沒有學生</td></tr>'}
+                        <td><button class="secondary-btn small" data-action="openUser" data-user-id="${s.userId}">管理</button></td>
+                    </tr>`)) || html`<tr><td colspan="6">這個班級還沒有學生</td></tr>`}
                 </tbody>
             </table></div>
 
@@ -411,14 +411,14 @@ function renderClassDetail(d) {
             </details>
         </section>
 
-        ${d.others.length ? `
+        ${d.others.length ? html`
         <section class="detail-block">
             <h4>其他掛在這班的帳號</h4>
-            <ul class="plain-list">${d.others.map((u) => `
-                <li>${escapeText(u.displayName)} <span class="badge badge-muted">${escapeText(u.roleLabel)}</span>
-                    <button class="secondary-btn small" data-action="openUser" data-user-id="${escapeAttr(u.userId)}">管理</button></li>`).join('')}
+            <ul class="plain-list">${html.join(d.others.map((u) => html`
+                <li>${u.displayName} <span class="badge badge-muted">${u.roleLabel}</span>
+                    <button class="secondary-btn small" data-action="openUser" data-user-id="${u.userId}">管理</button></li>`))}
             </ul>
-        </section>` : ''}`;
+        </section>` : ''}`);
 }
 
 async function changeClassDate(el) {
@@ -446,7 +446,7 @@ async function deleteClass() {
     const data = await adminCall('DELETE', `/admin/classes/${encodeURIComponent(c.classId)}`);
     if (!data) return;
     adminState.classId = null;
-    $id('classDetail').innerHTML = '<p class="empty-state">從班級清單選一個班</p>';
+    setHtml($id('classDetail'), html`<p class="empty-state">從班級清單選一個班</p>`);
     await loadClassPicker();
 }
 
@@ -521,13 +521,11 @@ async function loadClassWeighing() {
     if (!box) return;
     const q = `classId=${encodeURIComponent(adminState.classId)}&date=${adminState.date}`;
     const data = await adminCall('GET', `/record/weigh-queue?${q}`, null, { quiet: true });
-    if (!data) { box.innerHTML = '<p class="field-hint">載入失敗</p>'; return; }
+    if (!data) { setHtml(box, html`<p class="field-hint">載入失敗</p>`); return; }
 
     if (data.status === 'none') {
-        box.innerHTML = data.menuReady
-            ? `<p class="field-hint">這天還沒開始紀錄。</p>
-               <button class="small" data-action="adminStartWeigh">開始這天的紀錄</button>`
-            : '<p class="field-hint">這天沒有菜單（或不供餐），不需要稱重。</p>';
+        setHtml(box, data.menuReady ? html`<p class="field-hint">這天還沒開始紀錄。</p>
+               <button class="small" data-action="adminStartWeigh">開始這天的紀錄</button>` : html`<p class="field-hint">這天沒有菜單（或不供餐），不需要稱重。</p>`);
         return;
     }
 
@@ -535,34 +533,34 @@ async function loadClassWeighing() {
     const blocked = (data.blocked || []).filter(Boolean);
     const p = data.progress || {};
     const summary = adminState.detail && adminState.detail.weighing;
-    box.innerHTML = `
+    setHtml(box, html`
         <p class="field-hint">
             狀態：<strong>${WEIGH_LABEL[data.status] || data.status}</strong>　進度 ${p.done}/${p.total}
-            　秤：${escapeText(SCALE_LABEL[s.state] || s.state || '—')}${s.netG != null ? `（${Math.round(s.netG)} g）` : ''}
-            ${s.state !== 'ok' ? '　<strong>秤讀不到時，用「手動」填秤上讀數（含桶）</strong>' : ''}
+            　秤：${SCALE_LABEL[s.state] || s.state || '—'}${s.netG != null ? `（${Math.round(s.netG)} g）` : ''}
+            ${s.state !== 'ok' ? html`　<strong>秤讀不到時，用「手動」填秤上讀數（含桶）</strong>` : ''}
         </p>
-        ${blocked.length ? `<div class="weigh-block">⚠️ ${blocked.map(escapeText).join('<br>')}<br><span class="field-hint">到「設定 → 桶型扣重」設定後再量</span></div>` : ''}
+        ${blocked.length ? html`<div class="weigh-block">⚠️ ${html.join(blocked, html`<br>`)}<br><span class="field-hint">到「設定 → 桶型扣重」設定後再量</span></div>` : ''}
         <div class="table-scroll"><table class="data-table stack-sm">
             <thead><tr><th>菜色</th><th>桶型</th><th class="num">剩餘</th><th>記錄</th></tr></thead>
-            <tbody>${data.queue.map((d) => `
+            <tbody>${html.join(data.queue.map((d) => html`
                 <tr class="${d.weighed ? 'done' : ''}">
-                    <td>${escapeText(d.slotLabel)}　${escapeText(d.dishName)}</td>
-                    <td>${escapeText(d.bucketLabel)}${d.tareG != null ? `<small>（皮重 ${d.tareG} g）</small>` : ''}</td>
-                    <td class="num">${d.weighed ? `<strong>${d.leftoverG}</strong> g` : '<span class="weigh-pending">待量</span>'}</td>
+                    <td>${d.slotLabel}　${d.dishName}</td>
+                    <td>${d.bucketLabel}${d.tareG != null ? html`<small>（皮重 ${d.tareG} g）</small>` : ''}</td>
+                    <td class="num">${d.weighed ? html`<strong>${d.leftoverG}</strong> g` : html`<span class="weigh-pending">待量</span>`}</td>
                     <td class="weigh-ops">
-                        <button class="small" data-action="adminWeighScale" data-slot="${escapeAttr(d.slot)}" ${blocked.length ? 'disabled' : ''}>讀秤</button>
-                        <input type="number" class="mini-input" min="0" step="1" placeholder="讀數 g" id="manual-${escapeAttr(d.slot)}" aria-label="秤上讀數（含桶）">
-                        <button class="secondary-btn small" data-action="adminWeighManual" data-slot="${escapeAttr(d.slot)}" ${blocked.length ? 'disabled' : ''}>手動</button>
-                        <button class="secondary-btn small" data-action="adminWeighEmptied" data-slot="${escapeAttr(d.slot)}">吃光</button>
+                        <button class="small" data-action="adminWeighScale" data-slot="${d.slot}" ${blocked.length ? 'disabled' : ''}>讀秤</button>
+                        <input type="number" class="mini-input" min="0" step="1" placeholder="讀數 g" id="manual-${d.slot}" aria-label="秤上讀數（含桶）">
+                        <button class="secondary-btn small" data-action="adminWeighManual" data-slot="${d.slot}" ${blocked.length ? 'disabled' : ''}>手動</button>
+                        <button class="secondary-btn small" data-action="adminWeighEmptied" data-slot="${d.slot}">吃光</button>
                     </td>
-                </tr>`).join('')}
+                </tr>`))}
             </tbody>
         </table></div>
         <div class="card-actions">
-            ${p.allDone && data.status !== 'done' ? '<button class="small" data-action="adminFinalizeWeigh">完成這天的紀錄</button>' : ''}
-            ${data.status === 'done' && summary && summary.totalG != null ? `<span class="field-hint">全班剩食 <strong>${Math.round(summary.totalG)}</strong> g</span>` : ''}
+            ${p.allDone && data.status !== 'done' ? html`<button class="small" data-action="adminFinalizeWeigh">完成這天的紀錄</button>` : ''}
+            ${data.status === 'done' && summary && summary.totalG != null ? html`<span class="field-hint">全班剩食 <strong>${Math.round(summary.totalG)}</strong> g</span>` : ''}
             <button class="danger-btn small" data-action="adminResetWeigh">重設這天</button>
-        </div>`;
+        </div>`);
 }
 
 const weighBody = (extra) => ({ classId: adminState.classId, date: adminState.date, ...extra });
@@ -624,7 +622,7 @@ async function loadUserPage() {
     if (!box) return;
     const seq = ++userPageSeq;
     if (!st.q && !st.role) {
-        box.innerHTML = '<p class="field-hint">輸入關鍵字搜尋，或選一個角色瀏覽。</p>';
+        setHtml(box, html`<p class="field-hint">輸入關鍵字搜尋，或選一個角色瀏覽。</p>`);
         return;
     }
     const params = new URLSearchParams();
@@ -639,27 +637,27 @@ async function loadUserPage() {
     const head = data.mode === 'search'
         ? `找到 ${data.users.length} 筆${data.truncated ? '（只顯示前 30 筆，請輸入更完整的關鍵字）' : ''}`
         : `共 ${data.total} 筆，第 ${st.page + 1} 頁`;
-    box.innerHTML = `
+    setHtml(box, html`
         <p class="field-hint">${head}</p>
-        ${data.users.length ? `
+        ${data.users.length ? html`
         <div class="table-scroll"><table class="data-table">
             <thead><tr><th>姓名</th><th>角色</th><th>帳號</th><th>班級</th><th class="num">ESG</th><th></th></tr></thead>
-            <tbody>${data.users.map((u) => `
+            <tbody>${html.join(data.users.map((u) => html`
                 <tr class="${u.isActive ? '' : 'inactive'}">
-                    <td>${escapeText(u.displayName)}${u.isActive ? '' : ' <span class="badge badge-muted">停用</span>'}</td>
-                    <td>${escapeText(u.roleLabel)}</td>
-                    <td>${escapeText(u.account || u.email || '')}</td>
-                    <td>${escapeText(u.classLabel || '—')}${u.seatNo ? ` <small>${escapeText(u.seatNo)} 號</small>` : ''}</td>
+                    <td>${u.displayName}${u.isActive ? '' : html` <span class="badge badge-muted">停用</span>`}</td>
+                    <td>${u.roleLabel}</td>
+                    <td>${u.account || u.email || ''}</td>
+                    <td>${u.classLabel || '—'}${u.seatNo ? html` <small>${u.seatNo} 號</small>` : ''}</td>
                     <td class="num">${u.esgCoin == null ? '—' : u.esgCoin}</td>
-                    <td><button class="secondary-btn small" data-action="openUser" data-user-id="${escapeAttr(u.userId)}">管理</button></td>
-                </tr>`).join('')}
+                    <td><button class="secondary-btn small" data-action="openUser" data-user-id="${u.userId}">管理</button></td>
+                </tr>`))}
             </tbody>
-        </table></div>` : '<p class="field-hint">沒有符合的帳號</p>'}
-        ${data.mode === 'list' ? `
+        </table></div>` : html`<p class="field-hint">沒有符合的帳號</p>`}
+        ${data.mode === 'list' ? html`
         <div class="pager">
             <button class="secondary-btn small" data-action="userPage" data-step="-1" ${st.page === 0 ? 'disabled' : ''}>上一頁</button>
             <button class="secondary-btn small" data-action="userPage" data-step="1" ${data.next ? '' : 'disabled'}>下一頁</button>
-        </div>` : ''}`;
+        </div>` : ''}`);
 }
 
 function toggleNewUser() {
@@ -706,7 +704,7 @@ async function openUserById(userId) {
     adminState.drawerUserId = userId;
     $id('userDrawer').classList.remove('hidden');
     document.body.classList.add('drawer-open');
-    $id('userDrawerBody').innerHTML = '<p class="field-hint">載入中...</p>';
+    setHtml($id('userDrawerBody'), html`<p class="field-hint">載入中...</p>`);
     await ensureClassList();
     await loadUserDrawer();
 }
@@ -746,14 +744,14 @@ async function afterUserChange() {
 function renderUserDrawer(d) {
     adminState.drawerData = d;
     const u = d.user;
-    const roleOpts = [['student', '學生'], ['teacher', '老師'], ['technician', '技術員'], ['admin', '管理員']]
-        .map(([v, l]) => opt(v, l, u.role === v)).join('');
-    const classOpts = opt('', '（沒有班級）') + adminState.classes.map((c) => opt(c.classId, c.label, c.classId === u.classId)).join('');
+    const roleOpts = html.join([['student', '學生'], ['teacher', '老師'], ['technician', '技術員'], ['admin', '管理員']]
+        .map(([v, l]) => opt(v, l, u.role === v)));
+    const classOpts = html`${opt('', '（沒有班級）')}${html.join(adminState.classes.map((c) => opt(c.classId, c.label, c.classId === u.classId)))}`;
     const canMove = ['student', 'teacher'].includes(u.role);
 
     let roleSections = '';
     if (u.role === 'student') {
-        roleSections += `
+        roleSections = html`${roleSections}${html`
         <section class="drawer-section">
             <h4>💰 ESG 幣 <span class="big-number">${u.esgCoin}</span></h4>
             <div class="inline-form">
@@ -761,32 +759,32 @@ function renderUserDrawer(d) {
                 <label class="grow">原因 <input type="text" id="coinReason" maxlength="100" placeholder="會記在總帳上"></label>
                 <button class="small" data-action="adjustUserCoins">調整</button>
             </div>
-            ${(d.ledger || []).length ? `
+            ${(d.ledger || []).length ? html`
             <div class="table-scroll"><table class="data-table compact">
                 <thead><tr><th>日期</th><th>內容</th><th class="num">ESG</th></tr></thead>
-                <tbody>${d.ledger.map((t) => `
-                    <tr><td>${escapeText(t.date || '')}</td>
-                        <td>${escapeText(t.reason || '')}${t.source ? ` <small>${escapeText(t.source)}</small>` : ''}</td>
-                        <td class="num ${t.amount < 0 ? 'neg' : 'pos'}">${t.amount > 0 ? '+' : ''}${t.amount}</td></tr>`).join('')}
+                <tbody>${html.join(d.ledger.map((t) => html`
+                    <tr><td>${t.date || ''}</td>
+                        <td>${t.reason || ''}${t.source ? html` <small>${t.source}</small>` : ''}</td>
+                        <td class="num ${t.amount < 0 ? 'neg' : 'pos'}">${t.amount > 0 ? '+' : ''}${t.amount}</td></tr>`))}
                 </tbody>
-            </table></div>` : '<p class="field-hint">還沒有任何幣的紀錄</p>'}
+            </table></div>` : html`<p class="field-hint">還沒有任何幣的紀錄</p>`}
         </section>
 
         <section class="drawer-section">
             <h4>📷 餐盤紀錄（近 14 天）</h4>
-            ${(d.plates || []).length ? `
+            ${(d.plates || []).length ? html`
             <div class="table-scroll"><table class="data-table compact">
                 <thead><tr><th>日期</th><th>結果</th><th class="num">ESG</th><th>更正</th></tr></thead>
-                <tbody>${d.plates.map((p) => `
-                    <tr><td>${escapeText(p.date)}</td>
+                <tbody>${html.join(d.plates.map((p) => html`
+                    <tr><td>${p.date}</td>
                         <td>${plateBadge(p)} <small>${p.leftoverPct}%${p.source === 'admin' ? ' · 已更正' : ''}</small></td>
                         <td class="num">${p.coinsAwarded}</td>
-                        <td><select class="mini-select" data-change="drawerPlate" data-date="${escapeAttr(p.date)}">${plateLevelOptions()}</select></td></tr>`).join('')}
+                        <td><select class="mini-select" data-change="drawerPlate" data-date="${p.date}">${plateLevelOptions()}</select></td></tr>`))}
                 </tbody>
-            </table></div>` : '<p class="field-hint">近 14 天沒有餐盤紀錄</p>'}
+            </table></div>` : html`<p class="field-hint">近 14 天沒有餐盤紀錄</p>`}
             <div class="inline-form">
                 <label>補登日期 <input type="date" id="plateAddDate" max="${todayStr()}" value="${todayStr()}"></label>
-                <label>結果 <select id="plateAddLevel">${PLATE_LEVELS.map(([v, l]) => opt(v, l)).join('')}</select></label>
+                <label>結果 <select id="plateAddLevel">${html.join(PLATE_LEVELS.map(([v, l]) => opt(v, l)))}</select></label>
                 <label class="grow">原因 <input type="text" id="plateAddNote" maxlength="100" placeholder="例如：秤／相機故障，老師口頭確認"></label>
                 <button class="small" data-action="addPlateResult">標記</button>
             </div>
@@ -794,70 +792,65 @@ function renderUserDrawer(d) {
 
         <section class="drawer-section">
             <h4>🍳 午餐長</h4>
-            ${u.isLunchLeader
-                ? `<p>是 ${escapeText((d.class && d.class.label) || '')}的午餐長。</p><button class="secondary-btn small" data-action="drawerClearLeader">取消午餐長</button>`
-                : (u.classId ? `<button class="small" data-action="drawerSetLeader">設為本班午餐長</button>` : '<p class="field-hint">先指定班級才能當午餐長</p>')}
+            ${u.isLunchLeader ? html`<p>是 ${(d.class && d.class.label) || ''}的午餐長。</p><button class="secondary-btn small" data-action="drawerClearLeader">取消午餐長</button>` : (u.classId ? html`<button class="small" data-action="drawerSetLeader">設為本班午餐長</button>` : html`<p class="field-hint">先指定班級才能當午餐長</p>`)}
         </section>
 
         <section class="drawer-section">
             <h4>👨‍👩‍👧 家長</h4>
-            ${(d.parents || []).length ? d.parents.map((p) => `
-                <p>${escapeText(p.displayName)} <small>${escapeText(p.account || '')}</small>
-                   <button class="secondary-btn small" data-action="openUser" data-user-id="${escapeAttr(p.userId)}">管理家長</button></p>`).join('')
-                : '<p class="field-hint">還沒有綁定家長（家長自行註冊時會驗證孩子資料）</p>'}
-        </section>`;
+            ${(d.parents || []).length ? html.join(d.parents.map((p) => html`
+                <p>${p.displayName} <small>${p.account || ''}</small>
+                   <button class="secondary-btn small" data-action="openUser" data-user-id="${p.userId}">管理家長</button></p>`)) : html`<p class="field-hint">還沒有綁定家長（家長自行註冊時會驗證孩子資料）</p>`}
+        </section>`}`;
     }
 
     if (u.role === 'parent') {
         const s = d.boundStudent;
-        roleSections += `
+        roleSections = html`${roleSections}${html`
         <section class="drawer-section">
             <h4>🧒 綁定的孩子</h4>
-            ${s ? (s.missing ? '<p class="field-hint">綁定的學生已不存在，請重新綁定</p>'
-                : `<p>${escapeText(s.displayName)} <small>${escapeText(s.classLabel || '')} ${escapeText(s.seatNo || '')} 號 · ${escapeText(s.account || '')}</small>
-                    <button class="secondary-btn small" data-action="openUser" data-user-id="${escapeAttr(s.userId)}">管理孩子</button></p>`)
-                : '<p class="field-hint">還沒有綁定</p>'}
+            ${s ? (s.missing ? html`<p class="field-hint">綁定的學生已不存在，請重新綁定</p>` : html`<p>${s.displayName} <small>${s.classLabel || ''} ${s.seatNo || ''} 號 · ${s.account || ''}</small>
+                    <button class="secondary-btn small" data-action="openUser" data-user-id="${s.userId}">管理孩子</button></p>`) : html`<p class="field-hint">還沒有綁定</p>`}
             <div class="inline-form">
                 <label class="grow">改綁學生帳號 <input type="text" id="bindStudentAccount" placeholder="例如 stu302-02"></label>
                 <button class="small" data-action="bindParentStudent">綁定</button>
-                ${s ? '<button class="secondary-btn small" data-action="unbindParentStudent">解除綁定</button>' : ''}
+                ${s ? html`<button class="secondary-btn small" data-action="unbindParentStudent">解除綁定</button>` : ''}
             </div>
             <p class="field-hint">一位學生只能綁一位家長；學生已經被別人綁定時要先解除那邊。</p>
-        </section>`;
+        </section>`}`;
     }
 
     if (u.role === 'teacher') {
-        roleSections += `
+        roleSections = html`${roleSections}${html`
         <section class="drawer-section">
             <h4>👩‍🏫 導師</h4>
-            <p>${(d.homeroomOf || []).length ? '目前是 ' + d.homeroomOf.map((c) => escapeText(c.label)).join('、') + ' 的導師' : '目前不是任何班的導師'}</p>
+            <p>${(d.homeroomOf || []).length ? html`目前是 ${html.join(d.homeroomOf.map((c) => c.label), '、')} 的導師` : '目前不是任何班的導師'}</p>
             <div class="inline-form">
-                <label class="grow">設為導師 <select id="homeroomPick">${adminState.classes.map((c) => opt(c.classId, c.label, c.classId === u.classId)).join('')}</select></label>
+                <label class="grow">設為導師 <select id="homeroomPick">${html.join(adminState.classes.map((c) => opt(c.classId, c.label, c.classId === u.classId)))}</select></label>
                 <button class="small" data-action="drawerSetHomeroom">設定</button>
             </div>
             <p class="field-hint">一位老師只當一個班的導師；設定新班級時原本帶的班會自動清掉。</p>
-        </section>`;
+        </section>`}`;
     }
 
-    $id('userDrawerBody').innerHTML = `
+    setHtml($id('userDrawerBody'), html`
         <header class="drawer-head">
-            <h3 id="userDrawerTitle">${escapeText(u.displayName)}</h3>
+            <h3 id="userDrawerTitle">${u.displayName}</h3>
             <p>
-                <span class="badge">${escapeText(u.roleLabel)}</span>
-                ${u.isLunchLeader ? '<span class="badge badge-leader">午餐長</span>' : ''}
-                ${u.isActive ? '' : '<span class="badge badge-muted">停用中</span>'}
+                <span class="badge">${u.roleLabel}</span>
+                ${u.isLunchLeader ? html`<span class="badge badge-leader">午餐長</span>` : ''}
+                ${u.isActive ? '' : html`<span class="badge badge-muted">停用中</span>`}
             </p>
-            <p class="field-hint">${escapeText(u.account || u.email || '')}${d.class ? ' · ' + escapeText(d.class.label || d.class.classId) : ''}${u.seatNo ? ' ' + escapeText(u.seatNo) + ' 號' : ''}
-                ${d.class && d.class.missing ? '　<strong>⚠️ 班級不存在，請重新指定</strong>' : ''}</p>
+            <p class="field-hint">${u.account || u.email || ''}${d.class ? html` · ${d.class.label || d.class.classId}` : ''}${u.seatNo ? html` ${u.seatNo} 號` : ''}
+                ${d.class && d.class.missing ? html`　<strong>⚠️ 班級不存在，請重新指定</strong>` : ''}</p>
         </header>
 
         <section class="drawer-section">
             <h4>基本資料</h4>
             <div class="inline-form">
-                <label class="grow">姓名 <input type="text" id="editUserName" value="${escapeAttr(u.displayName)}"></label>
-                ${u.role === 'parent' ? '' : `<label>角色 <select id="editUserRole">${roleOpts}</select></label>`}
-                ${canMove || u.role === 'student' ? `<label>班級 <select id="editUserClass">${classOpts}</select></label>` : ''}
-                ${u.role === 'student' ? `<label>座號 <input type="text" id="editUserSeat" value="${escapeAttr(u.seatNo || '')}" size="4"></label>` : ''}
+                <label class="grow">姓名 <input type="text" id="editUserName" value="${u.displayName}"></label>
+                ${u.role === 'parent' ? '' : html`<label>角色 <select id="editUserRole">${roleOpts}</select></label>`}
+                ${canMove || u.role === 'student' ? html`<label>班級 <select id="editUserClass">${classOpts}</select></label>` : ''}
+                ${u.role === 'student' ? html`<label>座號 <input type="text" id="editUserSeat" value="${u.seatNo || ''}" size="4"></label>` : ''}
                 <button class="small" data-action="saveUserBasics">儲存</button>
             </div>
             <div class="inline-form">
@@ -871,7 +864,7 @@ function renderUserDrawer(d) {
             </div>
         </section>
         ${roleSections}
-        <p class="field-hint">最後登入：${d.lastLoginAt ? new Date(d.lastLoginAt).toLocaleString('zh-TW') : '—'}</p>`;
+        <p class="field-hint">最後登入：${d.lastLoginAt ? new Date(d.lastLoginAt).toLocaleString('zh-TW') : '—'}</p>`);
 }
 
 const drawerUrl = (suffix = '') => `/admin/users/${encodeURIComponent(adminState.drawerUserId)}${suffix}`;
@@ -999,28 +992,28 @@ async function drawerSetHomeroom() {
 async function runConsistency() {
     const box = $id('consistencyResult');
     if (!box) return;
-    box.innerHTML = '<p class="field-hint">檢查中…</p>';
+    setHtml(box, html`<p class="field-hint">檢查中…</p>`);
     const data = await adminCall('GET', '/admin/consistency', null, { quiet: true });
-    if (!data) { box.innerHTML = ''; return; }
+    if (!data) { box.textContent = ''; return; }
     if (!data.total) {
-        box.innerHTML = '<p class="verify-result ok">✅ 沒有發現不一致的資料</p>';
+        setHtml(box, html`<p class="verify-result ok">✅ 沒有發現不一致的資料</p>`);
         return;
     }
-    box.innerHTML = `
+    setHtml(box, html`
         <p class="field-hint">共 ${data.total} 筆需要注意（${new Date(data.checkedAt).toLocaleTimeString('zh-TW')}）</p>
-        ${data.groups.filter((g) => g.count).map((g) => `
+        ${html.join(data.groups.filter((g) => g.count).map((g) => html`
             <details class="health-group" open>
                 <summary>
-                    <strong>${escapeText(g.label)}</strong> <span class="badge">${g.count}</span>
-                    ${g.fixable ? `<button class="small" data-action="fixConsistency" data-type="${escapeAttr(g.type)}">修正 ${g.fixable} 筆</button>` : '<span class="field-hint">需要人工處理</span>'}
+                    <strong>${g.label}</strong> <span class="badge">${g.count}</span>
+                    ${g.fixable ? html`<button class="small" data-action="fixConsistency" data-type="${g.type}">修正 ${g.fixable} 筆</button>` : html`<span class="field-hint">需要人工處理</span>`}
                 </summary>
-                <p class="field-hint">${escapeText(g.why)}</p>
-                <ul class="plain-list">${g.items.map((i) => `
-                    <li>${i.fixable ? '🔧' : '👀'} ${escapeText(i.text)}
-                        ${i.userId ? `<button class="secondary-btn small" data-action="openUser" data-user-id="${escapeAttr(i.userId)}">管理</button>` : ''}</li>`).join('')}
+                <p class="field-hint">${g.why}</p>
+                <ul class="plain-list">${html.join(g.items.map((i) => html`
+                    <li>${i.fixable ? '🔧' : '👀'} ${i.text}
+                        ${i.userId ? html`<button class="secondary-btn small" data-action="openUser" data-user-id="${i.userId}">管理</button>` : ''}</li>`))}
                 </ul>
-                ${g.count > g.items.length ? `<p class="field-hint">（只列出前 ${g.items.length} 筆）</p>` : ''}
-            </details>`).join('')}`;
+                ${g.count > g.items.length ? html`<p class="field-hint">（只列出前 ${g.items.length} 筆）</p>` : ''}
+            </details>`))}`);
 }
 
 async function fixConsistency(el) {
@@ -1034,23 +1027,23 @@ async function checkBalances() {
     const box = $id('balanceResult');
     const classId = ($id('balanceClass') || {}).value;
     if (!box || !classId) return;
-    box.innerHTML = '<p class="field-hint">核對中…</p>';
+    setHtml(box, html`<p class="field-hint">核對中…</p>`);
     const data = await adminCall('GET', `/admin/consistency/balances?classId=${encodeURIComponent(classId)}`, null, { quiet: true });
-    if (!data) { box.innerHTML = ''; return; }
+    if (!data) { box.textContent = ''; return; }
     if (!data.mismatched.length) {
-        box.innerHTML = `<p class="verify-result ok">✅ ${data.checked} 位學生的餘額都與總帳一致</p>`;
+        setHtml(box, html`<p class="verify-result ok">✅ ${data.checked} 位學生的餘額都與總帳一致</p>`);
         return;
     }
-    box.innerHTML = `
+    setHtml(box, html`
         <p class="field-hint">${data.checked} 位學生中有 ${data.mismatched.length} 位對不上</p>
         <div class="table-scroll"><table class="data-table compact">
             <thead><tr><th>座號</th><th>姓名</th><th class="num">餘額</th><th class="num">總帳加總</th><th class="num">差額</th></tr></thead>
-            <tbody>${data.mismatched.map((r) => `
-                <tr><td>${escapeText(r.seatNo || '—')}</td><td>${escapeText(r.displayName)}</td>
-                    <td class="num">${r.balance}</td><td class="num">${r.ledgerSum}</td><td class="num">${r.diff > 0 ? '+' : ''}${r.diff}</td></tr>`).join('')}
+            <tbody>${html.join(data.mismatched.map((r) => html`
+                <tr><td>${r.seatNo || '—'}</td><td>${r.displayName}</td>
+                    <td class="num">${r.balance}</td><td class="num">${r.ledgerSum}</td><td class="num">${r.diff > 0 ? '+' : ''}${r.diff}</td></tr>`))}
             </tbody>
         </table></div>
-        <button class="small" data-action="fixBalances">補登對帳分錄（餘額不動）</button>`;
+        <button class="small" data-action="fixBalances">補登對帳分錄（餘額不動）</button>`);
 }
 
 async function fixBalances() {
@@ -1072,31 +1065,30 @@ async function loadAdminRewards(el) {
     document.querySelectorAll('[data-action="loadAdminRewards"]').forEach((b) => b.classList.toggle('active', b.dataset.view === rewardView));
     const box = $id('adminRewardList');
     if (!box) return;
-    box.innerHTML = '<p>載入中...</p>';
+    setHtml(box, html`<p>載入中...</p>`);
     const d = await adminCall('GET', `/admin/rewards?view=${rewardView}`, null, { quiet: true });
-    if (!d) { box.innerHTML = '<p>載入失敗</p>'; return; }
+    if (!d) { setHtml(box, html`<p>載入失敗</p>`); return; }
     if (!d.rewards.length) {
-        box.innerHTML = `<p class="empty-state">${rewardView === 'pending' ? '目前沒有待處理的獎勵' : '還沒有處理紀錄'}</p>`;
+        setHtml(box, html`<p class="empty-state">${rewardView === 'pending' ? '目前沒有待處理的獎勵' : '還沒有處理紀錄'}</p>`);
         return;
     }
-    box.innerHTML = (rewardView === 'pending' ? `<p class="field-hint">共 ${d.rewards.length} 筆待處理，先成交的排前面。</p>` : '')
-        + `<div class="table-scroll"><table class="data-table reward-table">
+    setHtml(box, html`${(rewardView === 'pending' ? html`<p class="field-hint">共 ${d.rewards.length} 筆待處理，先成交的排前面。</p>` : '')}<div class="table-scroll"><table class="data-table reward-table">
             <thead><tr><th>成交時間</th><th>學生</th><th>班級</th><th>種類</th><th>品項</th><th class="num">ESG</th><th>狀態</th><th></th></tr></thead>
-            <tbody>${d.rewards.map((r) => `
+            <tbody>${html.join(d.rewards.map((r) => html`
                 <tr>
-                    <td>${escapeText(fmtAt(r.at))}</td>
-                    <td>${escapeText(r.displayName || '')}<br><small>${escapeText(r.account || '')}</small></td>
-                    <td>${escapeText(r.classLabel || '')}</td>
-                    <td>${escapeText(r.kindLabel)}</td>
-                    <td>${escapeText(r.item || '')}</td>
+                    <td>${fmtAt(r.at)}</td>
+                    <td>${r.displayName || ''}<br><small>${r.account || ''}</small></td>
+                    <td>${r.classLabel || ''}</td>
+                    <td>${r.kindLabel}</td>
+                    <td>${r.item || ''}</td>
                     <td class="num">${Number(r.cost) || 0}</td>
-                    <td><span class="status-chip st-${escapeAttr(r.status)}">${escapeText(r.statusLabel)}</span>
-                        ${r.handledByName ? `<br><small>${escapeText(r.handledByName)}・${escapeText(fmtAt(r.handledAt))}</small>` : ''}
-                        ${r.note ? `<br><small>${escapeText(r.note)}</small>` : ''}</td>
-                    <td class="reward-actions">${r.status === 'pending' ? `
-                        <button class="small" data-action="fulfillReward" data-kind="${escapeAttr(r.kind)}" data-id="${escapeAttr(r.id)}">已發放</button>
-                        ${r.kind === 'exchange' ? `<button class="small danger-btn" data-action="cancelReward" data-kind="exchange" data-id="${escapeAttr(r.id)}" data-name="${escapeAttr(r.item || '')}">取消並退幣</button>` : ''}` : ''}</td>
-                </tr>`).join('')}</tbody></table></div>`;
+                    <td><span class="status-chip st-${r.status}">${r.statusLabel}</span>
+                        ${r.handledByName ? html`<br><small>${r.handledByName}・${fmtAt(r.handledAt)}</small>` : ''}
+                        ${r.note ? html`<br><small>${r.note}</small>` : ''}</td>
+                    <td class="reward-actions">${r.status === 'pending' ? html`
+                        <button class="small" data-action="fulfillReward" data-kind="${r.kind}" data-id="${r.id}">已發放</button>
+                        ${r.kind === 'exchange' ? html`<button class="small danger-btn" data-action="cancelReward" data-kind="exchange" data-id="${r.id}" data-name="${r.item || ''}">取消並退幣</button>` : ''}` : ''}</td>
+                </tr>`))}</tbody></table></div>`);
 }
 
 async function fulfillReward(el) {
@@ -1119,20 +1111,20 @@ async function loadAdminNotices() {
     const grades = [...new Set(adminState.classes.map((c) => String(c.grade || '')).filter(Boolean))]
         .sort((a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true }));
     const g = $id('noticeGrade');
-    if (g) g.innerHTML = grades.map((x) => opt(x, `${x} 年級`)).join('');
+    if (g) setHtml(g, html.join(grades.map((x) => opt(x, `${x} 年級`))));
     const c = $id('noticeClass');
-    if (c) c.innerHTML = adminState.classes.map((x) => opt(x.classId, x.label)).join('');
+    if (c) setHtml(c, html.join(adminState.classes.map((x) => opt(x.classId, x.label))));
     syncNoticeScope();
     const box = $id('adminNoticeList');
     if (!box) return;
     const d = await adminCall('GET', '/admin/notices', null, { quiet: true });
-    if (!d) { box.innerHTML = '<p>載入失敗</p>'; return; }
-    box.innerHTML = d.notices.length ? d.notices.map((n) => `
+    if (!d) { setHtml(box, html`<p>載入失敗</p>`); return; }
+    setHtml(box, d.notices.length ? html.join(d.notices.map((n) => html`
         <article class="notice-item admin-notice">
-            <p class="notice-meta">${escapeText(fmtAt(n.createdAt))}・發給 ${escapeText(n.scopeLabel)}${n.createdByName ? `・${escapeText(n.createdByName)}` : ''}${n.kind === 'personal' ? '・個人通知' : ''}</p>
-            <h4>${escapeText(n.title)}</h4>
-            <p class="notice-body">${escapeText(n.body)}</p>
-        </article>`).join('') : '<p class="empty-state">還沒有發布過公告</p>';
+            <p class="notice-meta">${fmtAt(n.createdAt)}・發給 ${n.scopeLabel}${n.createdByName ? html`・${n.createdByName}` : ''}${n.kind === 'personal' ? '・個人通知' : ''}</p>
+            <h4>${n.title}</h4>
+            <p class="notice-body">${n.body}</p>
+        </article>`)) : html`<p class="empty-state">還沒有發布過公告</p>`);
 }
 
 /** 範圍是年級、班級、個人時，才顯示對應的選單。 */
@@ -1177,19 +1169,18 @@ async function loadLotteryPool() {
     const box = $id('lotteryPoolList');
     if (!box) return;
     const d = await adminCall('GET', '/admin/lottery-prizes', null, { quiet: true });
-    if (!d) { box.innerHTML = '<p>載入失敗</p>'; return; }
+    if (!d) { setHtml(box, html`<p>載入失敗</p>`); return; }
     if (!d.prizes.length) {
-        box.innerHTML = '<p class="empty-state">⚠️ 獎池是空的：學生現在不能抽獎。用下面加入獎品。</p>';
+        setHtml(box, html`<p class="empty-state">⚠️ 獎池是空的：學生現在不能抽獎。用下面加入獎品。</p>`);
         return;
     }
-    const tierOpts = (cur) => Object.entries(d.tiers).map(([k, v]) => opt(k, v, k === cur)).join('');
-    box.innerHTML = (d.available ? '' : '<p class="dish-help">⚠️ 目前沒有抽得到的獎品（都停用或沒庫存），學生不能抽獎。</p>')
-        + `<div class="table-scroll"><table class="data-table pool-table">
+    const tierOpts = (cur) => html.join(Object.entries(d.tiers).map(([k, v]) => opt(k, v, k === cur)));
+    setHtml(box, html`${(d.available ? '' : html`<p class="dish-help">⚠️ 目前沒有抽得到的獎品（都停用或沒庫存），學生不能抽獎。</p>`)}<div class="table-scroll"><table class="data-table pool-table">
             <thead><tr><th>獎品</th><th>等級</th><th class="num">權重</th><th class="num">庫存</th><th class="num">機率</th><th>啟用</th><th></th></tr></thead>
-            <tbody>${d.prizes.map((p) => {
-                const id = escapeAttr(p.id);
-                return `<tr class="${p.available ? '' : 'inactive'}">
-                    <td><input type="text" id="pool-name-${id}" maxlength="30" value="${escapeAttr(p.name)}" aria-label="獎品名稱"></td>
+            <tbody>${html.join(d.prizes.map((p) => {
+                const id = p.id;
+                return html`<tr class="${p.available ? '' : 'inactive'}">
+                    <td><input type="text" id="pool-name-${id}" maxlength="30" value="${p.name}" aria-label="獎品名稱"></td>
                     <td><select id="pool-tier-${id}" aria-label="等級">${tierOpts(p.tier)}</select></td>
                     <td class="num"><input type="number" id="pool-weight-${id}" min="1" step="1" value="${Number(p.weight) || 1}" aria-label="權重"></td>
                     <td class="num"><input type="number" id="pool-stock-${id}" min="0" step="1" value="${p.stock === null || p.stock === undefined ? '' : Number(p.stock)}" placeholder="不限" aria-label="庫存"></td>
@@ -1197,10 +1188,10 @@ async function loadLotteryPool() {
                     <td><input type="checkbox" id="pool-active-${id}" ${p.active !== false ? 'checked' : ''} aria-label="啟用"></td>
                     <td class="reward-actions">
                         <button class="small" data-action="savePoolPrize" data-id="${id}">儲存</button>
-                        <button class="small danger-btn" data-action="deletePoolPrize" data-id="${id}" data-name="${escapeAttr(p.name)}">刪除</button>
+                        <button class="small danger-btn" data-action="deletePoolPrize" data-id="${id}" data-name="${p.name}">刪除</button>
                     </td>
                 </tr>`;
-            }).join('')}</tbody></table></div>`;
+            }))}</tbody></table></div>`);
 }
 
 const poolStock = (v) => (String(v).trim() === '' ? null : Number(v));
@@ -1245,28 +1236,28 @@ async function loadAdminReports() {
     const box = $id('adminReportList');
     if (!box) return;
     const filter = ($id('reportFilter') || {}).value || 'open';
-    box.innerHTML = '<p>載入中...</p>';
+    setHtml(box, html`<p>載入中...</p>`);
     const d = await adminCall('GET', `/admin/reports?status=${encodeURIComponent(filter)}`, null, { quiet: true });
-    if (!d) { box.innerHTML = '<p>載入失敗</p>'; return; }
+    if (!d) { setHtml(box, html`<p>載入失敗</p>`); return; }
     const counts = Object.entries(d.statuses).map(([k, v]) => `${v} ${d.counts[k] || 0}`).join('・');
-    const statusOptions = (cur) => Object.entries(d.statuses).map(([k, v]) => opt(k, v, k === cur)).join('');
-    box.innerHTML = `<p class="field-hint">${escapeText(counts)}</p>` + (d.reports.length ? d.reports.map((r) => `
+    const statusOptions = (cur) => html.join(Object.entries(d.statuses).map(([k, v]) => opt(k, v, k === cur)));
+    setHtml(box, html`<p class="field-hint">${counts}</p>${(d.reports.length ? html.join(d.reports.map((r) => html`
         <article class="report-card">
-            <p class="notice-meta"><span class="status-chip st-${escapeAttr(r.status)}">${escapeText(r.statusLabel)}</span>
-                ${escapeText(fmtAt(r.createdAt))}・${escapeText(r.reporter.displayName)}${r.reporter.account ? `（${escapeText(r.reporter.account)}）` : ''}
-                ・${escapeText(ROLE_LABEL[r.reporter.role] || r.reporter.role)}${r.reporter.classLabel ? `・${escapeText(r.reporter.classLabel)}` : ''}
-                ${r.page ? `・在「${escapeText(r.page)}」` : ''}</p>
-            <p class="report-text">${escapeText(r.body)}</p>
+            <p class="notice-meta"><span class="status-chip st-${r.status}">${r.statusLabel}</span>
+                ${fmtAt(r.createdAt)}・${r.reporter.displayName}${r.reporter.account ? html`（${r.reporter.account}）` : ''}
+                ・${ROLE_LABEL[r.reporter.role] || r.reporter.role}${r.reporter.classLabel ? html`・${r.reporter.classLabel}` : ''}
+                ${r.page ? html`・在「${r.page}」` : ''}</p>
+            <p class="report-text">${r.body}</p>
             <details class="report-history"><summary>處理歷程（${r.history.length}）</summary>
-                <ul>${r.history.map((h) => `<li>${escapeText(fmtAt(h.at))}　${escapeText(h.statusLabel)}${h.byName ? `　${escapeText(h.byName)}` : ''}${h.note ? `：${escapeText(h.note)}` : ''}</li>`).join('')}</ul>
-                ${r.userAgent ? `<p class="field-hint">裝置：${escapeText(r.userAgent)}</p>` : ''}
+                <ul>${html.join(r.history.map((h) => html`<li>${fmtAt(h.at)}　${h.statusLabel}${h.byName ? html`　${h.byName}` : ''}${h.note ? html`：${h.note}` : ''}</li>`))}</ul>
+                ${r.userAgent ? html`<p class="field-hint">裝置：${r.userAgent}</p>` : ''}
             </details>
             <div class="inline-form report-update">
-                <select id="reportStatus-${escapeAttr(r.id)}" aria-label="處理階段">${statusOptions(r.status)}</select>
-                <input type="text" id="reportNote-${escapeAttr(r.id)}" maxlength="500" placeholder="說明（回報的人看得到，選填）">
-                <button class="small" data-action="updateReport" data-id="${escapeAttr(r.id)}">更新</button>
+                <select id="reportStatus-${r.id}" aria-label="處理階段">${statusOptions(r.status)}</select>
+                <input type="text" id="reportNote-${r.id}" maxlength="500" placeholder="說明（回報的人看得到，選填）">
+                <button class="small" data-action="updateReport" data-id="${r.id}">更新</button>
             </div>
-        </article>`).join('') : '<p class="empty-state">沒有符合的回報</p>');
+        </article>`)) : html`<p class="empty-state">沒有符合的回報</p>`)}`);
 }
 
 async function updateReport(el) {

@@ -64,6 +64,14 @@ app.use(helmet({
       fontSrc: ["'self'"],
       objectSrc: ["'none'"],
       /**
+       * Trusted Types：從源頭擋 DOM XSS。
+       * 開了之後，支援的瀏覽器會拒絕 el.innerHTML = 任何字串，只收名為 lunch-html 的 policy 產生的值；
+       * 那個 policy 只在 app.js 的 setHtml() 裡用，而 setHtml 只吃 html`` 樣板（插進去的值一律跳脫）。
+       * 以後有人直接寫 innerHTML，會當場報錯而不是默默變成漏洞。policy 名稱只能建立一次（沒有 allow-duplicates）。
+       */
+      requireTrustedTypesFor: ["'script'"],
+      trustedTypes: ['lunch-html'],
+      /**
        * upgrade-insecure-requests 只有在前面真的有 HTTPS 時才該送。
        *
        * 它會把所有 http:// 子資源改寫成 https://。若伺服器是在校內區網以
