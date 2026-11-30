@@ -88,12 +88,14 @@ const LIMITS = {
   'parent.signInReward': [0, 100],
   'leaderboard.size': [1, 100],
   'support.emptyBucketG': [0, 50000],
+  // 一匙幾公克：小於 10 g 或大於 1 kg 都不是打菜用的匙
+  'serving.scoopG': [10, 1000],
 };
 
 /** 只能是整數的參數：幣與人數沒有小數。 */
 const INTEGER = new Set([
   'plate.rewards.clean', 'plate.rewards.little', 'plate.rewards.half', 'plate.rewards.most',
-  'parent.signInReward', 'leaderboard.size', 'support.emptyBucketG',
+  'parent.signInReward', 'leaderboard.size', 'support.emptyBucketG', 'serving.scoopG',
 ]);
 
 /**

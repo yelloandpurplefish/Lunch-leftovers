@@ -12,7 +12,8 @@ const { db } = require('../config/firebase');
 const { COL, MENU_SLOTS, SLOT_LABEL, ROLES } = require('../config/schema');
 const { today, isYmd } = require('../lib/dates');
 const { getSettings } = require('../lib/settings');
-const { intakeAdvice, servingAdvice } = require('../lib/bmi');
+const { intakeAdvice } = require('../lib/bmi');
+const { servingPlan } = require('../lib/serving');
 const { getDayMenu } = require('../lib/dailyMenu');
 const { boundStudentOf } = require('../lib/roster');
 
@@ -34,13 +35,23 @@ const getTodayMenu = async (req, res) => {
 
     const intake = await adviceFor(req);
 
+    // 每道菜建議打幾匙：一般份量換成匙數，再依體位的熱量差額增減（見 lib/serving.js）。
+    // 差額直接取自上面的建議熱量，所以熱量和匙數永遠一致；正常或沒有體位資料就是 0（照一般份量）
+    const settings = await getSettings();
+    const kcalDelta = intake.category && intake.kcal != null && intake.normalKcal != null
+      ? intake.kcal - intake.normalKcal : 0;
+    const plan = servingPlan(menu.dishes || [], {
+      kcalDelta,
+      scoopG: settings.serving && settings.serving.scoopG,
+    });
+
     return res.status(200).json({
       success: true,
       date,
       served: menu.served,
       note: menu.note,
-      // 依體位建議打菜量：只有查得到過輕或過重才有（正常、沒有體位資料都是 null）
-      dishes: (menu.dishes || []).map((d) => ({ ...d, serving: servingAdvice(intake.category, d.slot) })),
+      dishes: plan.dishes,
+      serving: plan.summary,
       intake,
     });
   } catch (error) {

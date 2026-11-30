@@ -139,8 +139,8 @@ async function refreshAll({ quiet = false } = {}) {
     if (currentUser.role !== 'technician' && currentUser.role !== 'parent') tasks.push(loadLotteryAnnouncement());
     // allSettled：某一塊失敗不影響其他塊，也一定會走到最後把 ⟳ 停下來
     await Promise.allSettled(tasks);
-    // 各區塊會自己吞掉錯誤；這次更新途中有請求逾時，就別說「已更新」
-    if (lastTimeoutAt >= startedAt) {
+    // 各區塊會自己吞掉錯誤；這次更新發出的請求有逾時的，就別說「已更新」
+    if (lastTimedOutRequestAt >= startedAt) {
       toast('伺服器沒有回應（可能正在喚醒或網路不穩），畫面上的資料可能不是最新的，請稍後再按 ⟳', false);
       return;
     }
@@ -639,18 +639,39 @@ function renderTodayMenu(data) {
         return;
     }
 
-    // 建議打菜量由後端依體位給（過輕多打、過重少打；主食 1/8 匙、其他 1/4 匙），正常就不標
-    const serving = (d) => (d.serving ? html`<span class="menu-serving ${d.serving.sign === '+' ? 'more' : 'less'}" title="依體位建議${d.serving.text}">${d.serving.sign === '+' ? '+' : '−'}${d.serving.amount} 匙</span>` : '');
-    const advised = (data.dishes || []).some((d) => d.serving);
-    const intake = data.intake || {};
-    const more = intake.category === '過輕';
+    // 每道菜建議打幾匙：後端由一般份量換成匙數，再依體位的熱量差額增減（見 backend/lib/serving.js）
+    const serving = (d) => {
+        const s = d.serving;
+        if (!s) return html`<span class="menu-serving none">—</span>`;
+        const cls = s.change > 0 ? 'more' : s.change < 0 ? 'less' : '';
+        return html`<span class="menu-serving ${cls}" title="${s.change ? `一般 ${s.standard} 匙，依體位${s.changeText}` : `一般份量 ${s.standard} 匙`}">${s.advised} 匙${s.change ? html`<small>一般 ${s.standard}</small>` : ''}</span>`;
+    };
     setHtml(box, html`<ul class="menu-list">${html.join((data.dishes || []).map((d) => html`
-            <li class="${advised ? 'has-serving' : ''}">
+            <li>
                 <span class="menu-slot">${d.label}</span>
                 <span class="menu-dish">${SLOT_ICON[d.slot] || '🍽️'} ${d.name}</span>
-                ${advised ? serving(d) || html`<span></span>` : ''}
-                ${d.portionG ? html`<span class="menu-portion">${d.portionG} g</span>` : ''}
-            </li>`))}</ul>${(advised ? html`<p class="field-hint menu-serving-hint">依${intake.forName ? html` ${intake.forName} 的` : '你的'}體位（${intake.category}）建議打菜：主食${more ? '多' : '少'}打 1/8 匙，其他菜${more ? '多' : '少'}打 1/4 匙。</p>` : '')}${(data.note ? html`<p class="field-hint">${data.note}</p>` : '')}`);
+                ${serving(d)}
+            </li>`))}</ul>${servingHint(data)}${(data.note ? html`<p class="field-hint">${data.note}</p>` : '')}`);
+}
+
+/** 菜單下方的說明：這些匙數怎麼來的、這個人要多打或少打哪幾道。 */
+function servingHint(data) {
+    const plan = data.serving || {};
+    const intake = data.intake || {};
+    const dishes = (data.dishes || []).filter((d) => d.serving);
+    if (!dishes.length) return '';
+    const scoop = plan.scoopG ? html`一匙約 ${plan.scoopG} 公克` : '';
+    const who = intake.forName ? html` ${intake.forName} 的` : '你的';
+    if (!intake.category || !plan.kcalDelta) {
+        const why = intake.category ? html`依${who}體位（${intake.category}），照一般份量打。` : '';
+        return html`<p class="field-hint menu-serving-hint">${why}建議匙數＝每人份量換成匙數（${scoop}）。</p>`;
+    }
+    const less = plan.kcalDelta < 0;
+    const changed = dishes.filter((d) => d.serving.change);
+    const what = changed.length
+        ? html.join(changed.map((d) => html`<strong>${d.label}${d.serving.changeText}</strong>`), '、')
+        : html`差不到 1/8 匙，照一般份量即可`;
+    return html`<p class="field-hint menu-serving-hint">依${who}體位（${intake.category}），建議熱量${less ? '少' : '多'} ${Math.abs(plan.kcalDelta)} 大卡：${what}。${less ? '蔬菜、主菜照一般份量——長大需要的蔬菜和蛋白質不減。' : ''}（${scoop}）</p>`;
 }
 
 /** 體位 → 顏色語意。過輕與過重都是「要注意」，不分好壞。 */
@@ -708,7 +729,12 @@ function getValidIdToken() {
  * ⟳ 一直轉、之後的自動更新也全部卡住（refreshing 一直是 true）。現在時間到就中止並說明原因。
  */
 let API_TIMEOUT_MS = 25000;        // let：測試可以調短
-let lastTimeoutAt = 0;             // 最近一次請求逾時的時間（refreshAll 用來判斷這次有沒有真的更新到）
+/**
+ * 逾時請求之中，最晚「發出」的那一個是什麼時候發的（refreshAll 用來判斷這次有沒有真的更新到）。
+ * 記發出時間而不是逾時的時間：上一次更新留下的請求可能晚幾毫秒才放棄，
+ * 若記逾時的時間，會把下一次正常的更新也誤判成「伺服器沒有回應」。
+ */
+let lastTimedOutRequestAt = 0;
 function timeoutFor(endpoint, method = 'GET') {
     if (String(endpoint).startsWith('/plate/scan')) return 90000;       // 上傳照片＋辨識
     if (String(endpoint).startsWith('/admin/sync')) return 180000;      // 名冊、菜單同步要數十秒
@@ -717,12 +743,13 @@ function timeoutFor(endpoint, method = 'GET') {
 }
 async function fetchWithTimeout(url, options = {}, ms = API_TIMEOUT_MS) {
     const ctrl = new AbortController();
+    const sentAt = Date.now();
     const timer = setTimeout(() => ctrl.abort(), ms);
     try {
         return await fetch(url, { ...options, signal: ctrl.signal });
     } catch (error) {
         if (error.name === 'AbortError') {
-            lastTimeoutAt = Date.now();
+            lastTimedOutRequestAt = Math.max(lastTimedOutRequestAt, sentAt);
             throw new Error('伺服器沒有回應（可能正在喚醒或網路不穩），請稍後再按 ⟳ 重試');
         }
         throw error;
@@ -1922,6 +1949,7 @@ const RULE_LABELS = {
     'parent.signInReward': ['家長每日簽到，孩子得到', 'ESG'],
     'leaderboard.size': ['個人英雄榜顯示前幾名', '人'],
     'support.emptyBucketG': ['空桶門檻：本班這桶低於、別班高於才顯示別班', 'g'],
+    'serving.scoopG': ['今日菜單：一匙幾公克（換算建議匙數）', 'g'],
 };
 
 function ruleInput(path, value, def) {

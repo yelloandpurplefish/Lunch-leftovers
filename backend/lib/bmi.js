@@ -11,8 +11,9 @@
  *
  * ## 表格請定期核對
  *
- * 下表為 6–18 歲的界線（過輕下限 / 過重上限，以「肥胖」併入過重處理，
- * 因為這個功能只需要過輕、正常、過重三類）。這是會被主管機關更新的數據，
+ * 下表為 6–17 歲的界線（過輕下限 / 過重上限，以「肥胖」併入過重處理，
+ * 因為這個功能只需要過輕、正常、過重三類），取官方表的整歲列
+ * （2026-12 逐列核對過衛福部 102.06.11 公布版）；18 歲用成人標準。這是會被主管機關更新的數據，
  * 刻意獨立成一個資料模組，校方可直接比對官方公告修改，不必動到任何邏輯。
  *
  * 查不到年齡或性別（例如名冊還沒填）時，退回開發者面板上的
@@ -34,7 +35,9 @@ const TABLE = {
   15: { male: [16.9, 22.9], female: [16.7, 22.7] },
   16: { male: [17.4, 23.3], female: [17.1, 22.7] },
   17: { male: [17.8, 23.5], female: [17.3, 22.7] },
-  18: { male: [18.0, 23.6], female: [17.5, 22.7] },
+  // 官方表只到 17.5 歲；滿 18 歲改用國健署的成人標準（18.5 ≤ BMI < 24 為正常）。
+  // 以前這一列的女生過輕界線寫成 17.5，官方表上找不到這個數字
+  18: { male: [18.5, 24], female: [18.5, 24] },
 };
 
 const UNDERWEIGHT = '過輕';
@@ -153,22 +156,9 @@ function intakeAdvice({ bmi, heightCm, weightKg, age, gender }, settings) {
   };
 }
 
-/**
- * 依體位建議打菜量（使用者指定）：主食 ±1/8 匙，其他菜 ±1/4 匙；
- * 過輕多打、過重少打，正常照一般份量（回 null，畫面上不另外標）。
- */
-const SERVING_STEP = { staple: '1/8' };
-const SERVING_STEP_DEFAULT = '1/4';
-
-function servingAdvice(category, slot) {
-  if (category !== UNDERWEIGHT && category !== OVERWEIGHT) return null;
-  const amount = SERVING_STEP[slot] || SERVING_STEP_DEFAULT;
-  const more = category === UNDERWEIGHT;
-  return { sign: more ? '+' : '-', amount, text: `${more ? '多打' : '少打'} ${amount} 匙` };
-}
+// 依體位的打菜量在 lib/serving.js：由這裡算出的熱量差額推出每道菜幾匙
 
 module.exports = {
-  servingAdvice,
   TABLE,
   UNDERWEIGHT,
   NORMAL,

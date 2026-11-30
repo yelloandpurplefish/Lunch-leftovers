@@ -2557,12 +2557,6 @@ body{
     overflow-wrap:anywhere;        /* 菜名可能很長，不能讓它推出格線 */
 }
 
-.menu-portion{
-    font-size:12px;
-    color:#5f6b64;
-    white-space:nowrap;
-}
-
 .menu-empty{
     padding:18px 0;
     color:#5f6b64;
@@ -3732,15 +3726,18 @@ html{
 .stat-line:empty{ display:none; }
 .stat-line-title{ margin:6px 0 4px; font-size:14px; font-weight:bold; color:var(--ink); }
 
-/* 今日菜單：依體位的建議打菜量（過輕多打、過重少打） */
-.menu-list li.has-serving{ grid-template-columns:auto 1fr auto auto; }
+/* 今日菜單：每道菜建議打幾匙（依體位多打的藍、少打的橘，照一般份量的灰） */
 .menu-serving{
     font-size:12px;
     font-weight:bold;
     white-space:nowrap;
     padding:1px 8px;
     border-radius:999px;
+    color:#3f4b45;
+    background:#eef3f0;
 }
+.menu-serving small{ font-weight:normal; margin-left:4px; opacity:.8; }
+.menu-serving.none{ background:none; color:#9aa5a0; font-weight:normal; }
 .menu-serving.more{ color:#1565c0; background:#e3f0fd; }
 .menu-serving.less{ color:#b45309; background:#fff4e5; }
 .menu-serving-hint{ margin-top:6px; }
