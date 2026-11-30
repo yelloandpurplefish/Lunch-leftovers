@@ -271,6 +271,12 @@ leaderboard、support、stats、task、admin、tech、device）。秤的端點�
 - 稱重紀錄：午餐長與導師只能記今天，補登過去只限管理員，誰都不能記未來
 - 假辨識結果（開發用）只在連模擬器時能用，連正式資料庫一律關閉
 
+### 時間一律以台灣時間為準
+- 所有日期欄位（`date`：哪一天的餐盤、簽到、稱重、抽獎次數…）都是台灣的日曆日，由 `backend/lib/dates.js` 明確以 `Asia/Taipei` 計算，
+  不看主機時區——Render、Docker 的主機是 UTC，以前台灣 00:00–08:00 會被算成前一天
+- `server.js` 一啟動就把程序的時區設成 `Asia/Taipei`，日誌、安全事件紀錄的時間都是台灣時間（`+08:00`）
+- API 回傳的時間點（`…Z` 的 ISO 字串）是絕對時間，瀏覽器會自己換成當地時間顯示；裝置校時用的 `serverTime` 也維持 UTC
+
 ### 保持喚醒
 - 伺服器每 10 分鐘請求自己對外網址的 `/health` 一次，免費主機不會閒置休眠
   （Render 上自動啟用；其他主機設 `SELF_PING_URL`，`SELF_PING=off` 關掉，見 `backend/.env.example`）

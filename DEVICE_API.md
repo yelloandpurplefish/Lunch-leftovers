@@ -37,7 +37,7 @@ X-Device-Token: <註冊時拿到的 40 字元 token>
 {
   "ok": true,
   "serverTime": "2026-09-29T02:18:03.386Z",   // ESP32 沒有 RTC，用這個校時
-  "serverDate": "2026-09-29",
+  "serverDate": "2026-09-29",                // 台灣的日期（伺服器一律以台灣時間為準；serverTime 是 UTC）
   "config": {
     "classId": "cls-302", "className": "302",
     "bucketId": "soup",   "bucketLabel": "湯桶",

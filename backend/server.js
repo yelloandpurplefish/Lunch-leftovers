@@ -1,9 +1,13 @@
+// 伺服器時間一律以台灣時間為準（Render、Docker 的主機時區是 UTC）。
+// 放在最前面：日誌與任何用到本地時間的程式都跟著台灣。日期欄位另由 lib/dates.js 明確以台灣時間計算，不靠這一行。
+process.env.TZ = require('./lib/dates').SCHOOL_TIME_ZONE;
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const path = require('path');
 const net = require('net');
+const { isoTaipei } = require('./lib/dates');
 
 // 路由
 const authRoutes = require('./routes/auth');
@@ -104,7 +108,7 @@ app.use(cors({
 // 請求日志（僅開發環境）
 if (process.env.NODE_ENV !== 'production') {
   app.use((req, res, next) => {
-    console.log(`${new Date().toISOString()} ${req.method} ${req.path}`);
+    console.log(`${isoTaipei()} ${req.method} ${req.path}`);
     next();
   });
 }
@@ -168,7 +172,7 @@ app.get('/health', (req, res) => {
   res.status(200).json({
     success: true,
     message: '伺服器運行正常',
-    timestamp: new Date().toISOString()
+    timestamp: isoTaipei()
   });
 });
 

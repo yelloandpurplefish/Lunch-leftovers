@@ -17,7 +17,7 @@
 const { db, admin } = require('../config/firebase');
 const { COL, DEVICE, BUCKET_LAYOUT } = require('../config/schema');
 const { hashToken, generateToken } = require('../middleware/deviceAuth');
-const { today, daysAgo } = require('../lib/dates');
+const { today, daysAgo, timeText } = require('../lib/dates');
 const deletion = require('../lib/deletion');
 const { classLabel } = require('../lib/roster');
 
@@ -291,7 +291,7 @@ const setTare = async (req, res) => {
       const latest = readings.docs[0].data();
       // 毛重就是「盆子本身」的重量（現場應該放空盆）
       tareG = Number(latest.grossG || 0);
-      source = `最近一筆讀數（${latest.receivedAt ? latest.receivedAt.toDate().toISOString() : '時間未知'}）`;
+      source = `最近一筆讀數（${latest.receivedAt ? timeText(latest.receivedAt.toDate()) : '時間未知'}）`;
     }
 
     await ref.set({
