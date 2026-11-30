@@ -3930,3 +3930,34 @@ html{
 .pool-new input[type="text"]{ flex:1 1 160px; min-width:0; }
 .pool-new input[type="number"]{ width:130px; }
 #poolNewStock{ width:170px; }
+
+/* 刪除帳號／班級的確認視窗：疊在帳號面板上面 */
+.confirm-modal{
+    position:fixed; inset:0; z-index:1300;
+    display:flex; align-items:center; justify-content:center;
+    padding:16px;
+}
+.confirm-panel{
+    position:relative;
+    width:min(500px, 100%);
+    max-height:calc(100vh - 32px);
+    overflow-y:auto;
+    background:#fff;
+    border-radius:14px;
+    border-top:5px solid var(--danger);
+    padding:20px 22px;
+    box-shadow:0 14px 40px rgba(0,0,0,.25);
+    text-align:left;
+}
+.confirm-panel h3{ margin:0 0 10px; color:var(--danger); font-size:20px; }
+.delete-warn{ margin:0 0 6px; font-weight:bold; color:var(--danger); }
+.delete-warn::before{ content:'⚠️ '; }
+.delete-list{ margin:0 0 10px; padding-left:22px; line-height:1.7; }
+.delete-password{ display:block; margin:14px 0 6px; font-weight:bold; }
+.delete-password input{ display:block; width:100%; margin-top:6px; box-sizing:border-box; }
+.confirm-panel .card-actions{ justify-content:flex-end; align-items:center; gap:10px; margin-top:12px; }
+/* 兩顆鈕同樣大小；「永久刪除」用實心紅，跟「取消」一眼分得出來 */
+.confirm-panel .card-actions button{ margin:0; padding:10px 18px; font-size:15px; border-radius:10px; }
+.confirm-panel .card-actions .secondary-btn{ border-width:1px; }
+.confirm-panel #deleteConfirmBtn{ background:var(--danger); border-color:var(--danger); color:#fff; font-weight:bold; }
+.confirm-panel #deleteConfirmBtn:hover{ background:#a31f1f; border-color:#a31f1f; }

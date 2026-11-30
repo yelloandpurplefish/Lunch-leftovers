@@ -18,6 +18,8 @@ const coins = require('../lib/coins');
 const plates = require('../lib/plates');
 const deletion = require('../lib/deletion');
 const credentials = require('../lib/credentials');
+const { markCredentialFailure } = require('../lib/rateLimit');
+const { securityEvent } = require('../lib/securityLog');
 const { recentOf } = require('./plateController');
 
 const serverTime = () => admin.firestore.FieldValue.serverTimestamp();
@@ -279,16 +281,53 @@ const updateClass = handle('更新班級', async (req, res) => {
   });
 });
 
-/** DELETE /api/admin/classes/:classId — 只在沒有任何依賴時才刪（見 lib/deletion.js）。 */
+/**
+ * 刪除前的再確認：管理員要輸入**自己的**密碼。
+ * 刪掉的資料救不回來；token 被偷、或電腦沒登出被別人拿去按，都不該能一鍵刪掉一整班。
+ * 密碼錯回 403（不是 401：401 會讓前端以為登入過期而登出），而且算進「確認密碼」的失敗額度（routes/admin.js）。
+ */
+async function confirmAdminPassword(req, res) {
+  const password = String((req.body && req.body.password) || '');
+  if (!password) { bad(res, 400, '請輸入你自己的密碼確認刪除'); return false; }
+  const me = await db.collection(COL.users).doc(req.user.uid).get();
+  const ok = await credentials.verify(password, me.exists ? me.data().passwordHash : null);
+  if (!ok) {
+    markCredentialFailure(res);
+    bad(res, 403, '密碼不對，沒有刪除任何資料');
+    return false;
+  }
+  return true;
+}
+
+/** GET /api/admin/classes/:classId/deletion-preview — 刪除前列出會刪掉什麼。 */
+const classDeletionPreview = handle('讀取刪除範圍', async (req, res) => {
+  const c = await loadClass(req.params.classId);
+  const preview = await deletion.classPreview(c.id);
+  return res.status(200).json({ success: true, label: classLabel(c.grade, c.name), ...preview });
+});
+
+/**
+ * DELETE /api/admin/classes/:classId  body: { password }
+ * 班上的學生（含綁定的家長）連同全部資料刪掉；老師等其他帳號保留、班級清空；
+ * 稱重場次、各菜剩餘量、秤的讀數、發給這班的公告刪掉；秤解除綁定。見 lib/deletion.js。
+ */
 const deleteClass = handle('刪除班級', async (req, res) => {
   const c = await loadClass(req.params.classId);
-  const deps = await deletion.classDependencies(c.id);
-  if (deps.length) {
-    return bad(res, 409, `「${classLabel(c.grade, c.name)}」還有資料，不能刪除：${deletion.describe(deps)}`,
-      { dependencies: deps });
-  }
-  await c.ref.delete();
-  return res.status(200).json({ success: true, message: `已刪除「${classLabel(c.grade, c.name)}」（${c.id}）`, classId: c.id });
+  if (!(await confirmAdminPassword(req, res))) return undefined;
+  const r = await deletion.purgeClass(c.id);
+  if (!r) return bad(res, 404, '查無此班級');
+  securityEvent('class_deleted', req, {
+    classId: c.id, students: r.students, parents: r.parents, balance: r.balance,
+    records: [...r.studentRecords, ...r.classRecords].reduce((n, x) => n + x.count, 0),
+  });
+  return res.status(200).json({
+    success: true,
+    message: `已刪除「${classLabel(c.grade, c.name)}」`
+      + (r.students ? `，連同 ${r.students} 位學生${r.parents ? `、${r.parents} 位家長` : ''}的帳號與紀錄` : '')
+      + (r.kept.length ? `；${r.kept.length} 個帳號保留、班級已清空` : '')
+      + (r.devicesUnbound ? `；${r.devicesUnbound} 台秤已解除綁定` : ''),
+    ...r,
+  });
 });
 
 /** 用 userId 或帳號找人。 */
@@ -622,39 +661,38 @@ const updateUser = handle('更新帳號', async (req, res) => {
   });
 });
 
+/** GET /api/admin/users/:userId/deletion-preview — 刪除前列出會刪掉什麼。 */
+const userDeletionPreview = handle('讀取刪除範圍', async (req, res) => {
+  const u = await loadUser(req.params.userId);
+  const preview = await deletion.userPreview(u.id);
+  return res.status(200).json({ success: true, roleLabel: ROLE_LABEL[u.role] || u.role, self: u.id === req.user.uid, ...preview });
+});
+
 /**
- * DELETE /api/admin/users/:userId
- * 只在沒有活動紀錄時才刪（有的話請停用，歷史才留得住）。刪除時一併清掉所有指向他的指標。
+ * DELETE /api/admin/users/:userId  body: { password }
+ * 帳號連同屬於他的全部資料刪掉（學生：綁定的家長帳號一起刪；待領取的獎品補回庫存）。見 lib/deletion.js。
+ * 只是不想讓他登入，請用「停用」，資料會留著。
  */
 const deleteUser = handle('刪除帳號', async (req, res) => {
   const u = await loadUser(req.params.userId);
   if (u.id === req.user.uid) return bad(res, 400, '不能刪除自己的帳號');
-  const deps = await deletion.userDependencies(u.id);
-  if (deps.length) {
-    return bad(res, 409,
-      `「${u.displayName || u.id}」已經有活動紀錄，不能刪除：${deletion.describe(deps)}。要讓他無法登入請改用「停用」，歷史資料才留得住。`,
-      { dependencies: deps, suggestion: 'deactivate' });
-  }
-
-  const batch = db.batch();
-  batch.delete(u.ref);
-  // 帳號鎖：不清掉的話這個帳號名稱會永久無法重建（只刪指向自己的那一筆）
-  for (const key of [u.account, u.email].filter(Boolean).map((v) => String(v).toLowerCase())) {
-    const idx = await db.collection(COL.accountIndex).doc(key).get();
-    if (idx.exists && idx.data().userId === u.id) batch.delete(idx.ref);
-  }
-  const [leaderOf, homeroomOf] = await Promise.all([
-    db.collection(COL.classes).where('lunchLeaderUserId', '==', u.id).get(),
-    db.collection(COL.classes).where('teacherUserId', '==', u.id).get(),
-  ]);
-  leaderOf.docs.forEach((d) => batch.set(d.ref, { lunchLeaderUserId: null, updatedAt: serverTime() }, { merge: true }));
-  homeroomOf.docs.forEach((d) => batch.set(d.ref, { teacherUserId: null, updatedAt: serverTime() }, { merge: true }));
-  if (u.role === ROLES.PARENT && u.boundStudentId) {
-    const s = await db.collection(COL.users).doc(u.boundStudentId).get();
-    if (s.exists && s.data().parentUserId === u.id) batch.set(s.ref, { parentUserId: null }, { merge: true });
-  }
-  await batch.commit();
-  return res.status(200).json({ success: true, message: `已刪除「${u.displayName || u.id}」，帳號 ${u.account || '(無)'} 可以重新使用`, userId: u.id });
+  if (!(await confirmAdminPassword(req, res))) return undefined;
+  const r = await deletion.purgeUser(u.id);
+  if (!r) return bad(res, 404, '查無此使用者');
+  securityEvent('account_deleted', req, {
+    target: u.id, role: u.role, parents: r.parents.length, balance: r.balance,
+    records: r.records.reduce((n, x) => n + x.count, 0),
+  });
+  const total = r.records.reduce((n, x) => n + x.count, 0);
+  return res.status(200).json({
+    success: true,
+    message: `已刪除「${u.displayName || u.id}」`
+      + (total ? `與 ${total} 筆相關紀錄` : '')
+      + (r.parents.length ? `，連同家長帳號 ${r.parents.map((p) => p.displayName || p.account).join('、')}` : '')
+      + `；帳號 ${u.account || u.email || '(無)'} 可以重新使用`,
+    userId: u.id,
+    ...r,
+  });
 });
 
 // ── 依角色的操作 ─────────────────────────────────────────────────────
@@ -725,6 +763,7 @@ module.exports = {
   createClass,
   updateClass,
   deleteClass,
+  classDeletionPreview,
   setTeacher,
   clearTeacher,
   setLunchLeader,
@@ -734,6 +773,7 @@ module.exports = {
   createUser,
   updateUser,
   deleteUser,
+  userDeletionPreview,
   adjustCoins,
   setPlate,
   clearPlate,

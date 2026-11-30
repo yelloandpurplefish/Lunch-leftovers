@@ -22,6 +22,7 @@ const rewardCtl = require('../controllers/rewardController');
 const poolCtl = require('../controllers/lotteryPoolController');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { ROLES } = require('../config/schema');
+const { createReauthLimiter } = require('../lib/rateLimit');
 
 const adminOnly = [authenticate, requireRole(ROLES.ADMIN)];
 
@@ -33,7 +34,10 @@ router.get('/classes', ...adminOnly, roster.listClasses);
 router.post('/classes', ...adminOnly, roster.createClass);
 router.get('/classes/:classId', ...adminOnly, roster.getClassDetail);
 router.patch('/classes/:classId', ...adminOnly, roster.updateClass);
-router.delete('/classes/:classId', ...adminOnly, roster.deleteClass);
+// 刪除會連同所有相關資料：先看預覽，再帶自己的密碼送出（密碼錯太多次會鎖）
+const reauth = createReauthLimiter();
+router.get('/classes/:classId/deletion-preview', ...adminOnly, roster.classDeletionPreview);
+router.delete('/classes/:classId', ...adminOnly, reauth, roster.deleteClass);
 router.post('/classes/:classId/teacher', ...adminOnly, roster.setTeacher);
 router.delete('/classes/:classId/teacher', ...adminOnly, roster.clearTeacher);
 router.post('/classes/:classId/lunch-leader', ...adminOnly, roster.setLunchLeader);
@@ -44,7 +48,8 @@ router.get('/users', ...adminOnly, roster.listUsers);
 router.post('/users', ...adminOnly, roster.createUser);
 router.get('/users/:userId', ...adminOnly, roster.getUserDetail);
 router.patch('/users/:userId', ...adminOnly, roster.updateUser);
-router.delete('/users/:userId', ...adminOnly, roster.deleteUser);
+router.get('/users/:userId/deletion-preview', ...adminOnly, roster.userDeletionPreview);
+router.delete('/users/:userId', ...adminOnly, reauth, roster.deleteUser);
 router.post('/users/:userId/coins', ...adminOnly, roster.adjustCoins);
 router.put('/users/:userId/plates/:date', ...adminOnly, roster.setPlate);
 router.delete('/users/:userId/plates/:date', ...adminOnly, roster.clearPlate);

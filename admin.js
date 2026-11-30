@@ -442,12 +442,7 @@ async function saveClassEdit() {
 
 async function deleteClass() {
     const c = adminState.detail && adminState.detail.class;
-    if (!c || !confirm(`確定刪除「${c.label}」（${c.classId}）？\n只有在這個班沒有任何學生與歷史紀錄時才刪得掉。`)) return;
-    const data = await adminCall('DELETE', `/admin/classes/${encodeURIComponent(c.classId)}`);
-    if (!data) return;
-    adminState.classId = null;
-    setHtml($id('classDetail'), html`<p class="empty-state">從班級清單選一個班</p>`);
-    await loadClassPicker();
+    if (c) await openDeleteDialog('class', c.classId);
 }
 
 async function setClassTeacher() {
@@ -715,8 +710,14 @@ function closeUserDrawer() {
     document.body.classList.remove('drawer-open');
 }
 
-// Esc 關閉面板
+// Esc 關閉面板（刪除確認開著時先關它；在密碼欄按 Enter 就是確認刪除）
 document.addEventListener('keydown', (e) => {
+    const dlg = $id('deleteDialog');
+    if (dlg && !dlg.classList.contains('hidden')) {
+        if (e.key === 'Escape') closeDeleteDialog();
+        if (e.key === 'Enter' && e.target && e.target.id === 'deletePassword') { e.preventDefault(); confirmDelete(); }
+        return;
+    }
     if (e.key === 'Escape' && adminState.drawerUserId) closeUserDrawer();
 });
 
@@ -909,11 +910,109 @@ async function toggleDrawerUserActive(el) {
 }
 
 async function deleteDrawerUser() {
-    if (!confirm('確定刪除這個帳號？\n\n有活動紀錄（幣的總帳、餐盤…）的帳號刪不掉，那種情況請改用「停用」。')) return;
-    if (await adminCall('DELETE', drawerUrl())) {
-        closeUserDrawer();
-        if (adminState.tab === 'classes' && adminState.classId) await loadClassDetail();
-        if (adminState.tab === 'users') await loadUserPage();
+    if (adminState.drawerUserId) await openDeleteDialog('user', adminState.drawerUserId);
+}
+
+// ── 刪除帳號／班級：先列出會刪掉什麼，再輸入自己的密碼 ───────────────────
+//
+// 刪除會連同所有相關資料一起刪（見 backend/lib/deletion.js），救不回來。
+// 只是不想讓人登入，請用「停用帳號」，資料會留著。
+
+let pendingDelete = null;      // { kind: 'user' | 'class', url }
+
+const recordItems = (rows, prefix = '') => html.join(rows.map((r) =>
+    html`<li>${prefix}${prefix && /^[A-Za-z]/.test(r.label) ? ' ' : ''}${r.label} ${r.count} 筆</li>`));
+const classLabelOf = (id) => ((adminState.classes || []).find((c) => c.classId === id) || {}).label || id;
+
+function userDeletePreview(p) {
+    const t = p.target;
+    return html`
+        <p class="delete-warn">這個動作無法復原。下面的資料會永久刪除：</p>
+        <ul class="delete-list">
+            <li>帳號：<strong>${t.displayName || '（未命名）'}</strong>（${t.account || '沒有帳號'}・${p.roleLabel}）</li>
+            ${p.balance ? html`<li>ESG 幣餘額 <strong>${p.balance}</strong> 一併作廢</li>` : ''}
+            ${recordItems(p.records)}
+            ${html.join(p.parents.map((x) => html`<li>綁定的家長帳號 <strong>${x.displayName}</strong>（${x.account || '—'}）與他的紀錄</li>`))}
+        </ul>
+        ${p.records.length ? '' : html`<p class="field-hint">這個帳號沒有任何活動紀錄。</p>`}
+        ${p.pendingRewards ? html`<p class="field-hint">有 ${p.pendingRewards} 件獎品還沒領：會一併取消，庫存補回。</p>` : ''}
+        ${p.unassigned.length ? html`<p class="field-hint">會一併清掉他的身分：${html.join(p.unassigned.map((u) => html`${classLabelOf(u.classId)}的${u.as}`), '、')}</p>` : ''}
+        <p class="field-hint">只是不想讓他登入？按「取消」，改用「停用帳號」，資料會留著。</p>`;
+}
+
+function classDeletePreview(p) {
+    return html`
+        <p class="delete-warn">這個動作無法復原。下面的資料會永久刪除：</p>
+        <ul class="delete-list">
+            <li>班級：<strong>${p.label}</strong>（${p.target.classId}）</li>
+            ${p.students ? html`<li><strong>${p.students}</strong> 位學生的帳號${p.parents ? html`，與綁定他們的 <strong>${p.parents}</strong> 位家長帳號` : ''}</li>` : ''}
+            ${p.balance ? html`<li>學生的 ESG 幣餘額共 <strong>${p.balance}</strong> 一併作廢</li>` : ''}
+            ${recordItems(p.studentRecords, '學生的')}
+            ${recordItems(p.classRecords)}
+        </ul>
+        ${p.kept.length ? html`<p class="field-hint">這些帳號保留，只是班級會清空：${html.join(p.kept.map((k) => k.displayName || k.account), '、')}</p>` : ''}
+        ${p.devices ? html`<p class="field-hint">綁在這班的 ${p.devices} 台秤會解除綁定（裝置本身保留）。</p>` : ''}`;
+}
+
+async function openDeleteDialog(kind, id) {
+    const url = kind === 'user' ? `/admin/users/${encodeURIComponent(id)}` : `/admin/classes/${encodeURIComponent(id)}`;
+    const p = await adminCall('GET', `${url}/deletion-preview`, null, { quiet: true });
+    if (!p) return;
+    if (p.self) return notify('不能刪除自己的帳號', false);
+    pendingDelete = { kind, url };
+    $id('deleteDialogTitle').textContent = kind === 'user'
+        ? `刪除帳號「${p.target.displayName || p.target.account || ''}」`
+        : `刪除班級「${p.label}」`;
+    setHtml($id('deleteDialogBody'), kind === 'user' ? userDeletePreview(p) : classDeletePreview(p));
+    const input = $id('deletePassword');
+    input.value = '';
+    $id('deleteResult').className = 'verify-result hidden';
+    $id('deleteResult').textContent = '';
+    $id('deleteConfirmBtn').disabled = false;
+    $id('deleteDialog').classList.remove('hidden');
+    input.focus();
+}
+
+function closeDeleteDialog() {
+    pendingDelete = null;
+    const input = $id('deletePassword');
+    if (input) input.value = '';
+    const dlg = $id('deleteDialog');
+    if (dlg) dlg.classList.add('hidden');
+}
+
+async function confirmDelete() {
+    const job = pendingDelete;
+    if (!job) return;
+    const input = $id('deletePassword');
+    const result = $id('deleteResult');
+    const btn = $id('deleteConfirmBtn');
+    const say = (msg) => { result.className = 'verify-result error'; result.textContent = '⚠️ ' + msg; };
+    if (!input.value) { say('請輸入你自己的密碼'); input.focus(); return; }
+    if (btn.disabled) return;
+    btn.disabled = true;
+    result.className = 'verify-result';
+    result.textContent = '刪除中…（資料多的時候要一點時間，請不要關掉頁面）';
+    try {
+        const d = await apiRequest(job.url, 'DELETE', { password: input.value });
+        input.value = '';
+        if (!d.success) { say(d.message || '刪除失敗'); input.focus(); return; }
+        if (pendingDelete === job) closeDeleteDialog();
+        notify(d.message);
+        adminState.teachers = null;
+        if (job.kind === 'user') {
+            closeUserDrawer();
+            if (adminState.tab === 'classes' && adminState.classId) await loadClassDetail();
+            if (adminState.tab === 'users') await loadUserPage();
+        } else {
+            adminState.classId = null;
+            setHtml($id('classDetail'), html`<p class="empty-state">從班級清單選一個班</p>`);
+            await loadClassPicker();
+        }
+    } catch (error) {
+        say('刪除失敗：' + (error.message || '請稍後再試'));
+    } finally {
+        btn.disabled = false;
     }
 }
 
@@ -1290,6 +1389,8 @@ Object.assign(ACTION_HANDLERS, {
     toggleClassEdit: () => toggleClassEdit(),
     saveClassEdit: () => saveClassEdit(),
     deleteClass: () => deleteClass(),
+    closeDeleteDialog: () => closeDeleteDialog(),
+    confirmDelete: () => confirmDelete(),
     setClassTeacher: () => setClassTeacher(),
     clearClassTeacher: () => clearClassTeacher(),
     setClassLeader: () => setClassLeader(),

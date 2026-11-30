@@ -109,12 +109,24 @@ function createCredentialLimiters() {
   ];
 }
 
+/**
+ * 刪除帳號／班級前「再輸入一次自己的密碼」的失敗額度：以登入的人計（REAUTH_FAIL_MAX，預設 5 次／15 分鐘）。
+ * token 被偷的人可以無限猜這個帳號的密碼，就等於繞過了登入的鎖定；所以這裡另外鎖，而且鎖得比登入緊。
+ */
+function createReauthLimiter() {
+  return credentialLimiter({
+    max: intEnv('REAUTH_FAIL_MAX', 5),
+    key: (req) => `reauth:${apiKey(req)}`,
+    message: '確認密碼錯太多次，刪除功能鎖住 15 分鐘',
+  });
+}
+
 /** 舊名稱：只掛在登入上的那一個（測試會用到）。 */
 function createLoginLimiter() {
   return createCredentialLimiters()[0];
 }
 
 module.exports = {
-  createApiLimiter, createCredentialLimiters, createLoginLimiter,
+  createApiLimiter, createCredentialLimiters, createLoginLimiter, createReauthLimiter,
   markCredentialFailure, apiKey, WINDOW_MS,
 };

@@ -838,6 +838,23 @@
         </aside>
     </div>
 
+    <!-- 刪除帳號／班級的確認：列出會刪掉什麼，輸入自己的密碼才刪 -->
+    <div id="deleteDialog" class="confirm-modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="deleteDialogTitle">
+        <div class="drawer-backdrop" data-action="closeDeleteDialog"></div>
+        <div class="confirm-panel">
+            <h3 id="deleteDialogTitle">確定要刪除？</h3>
+            <div id="deleteDialogBody"></div>
+            <label class="delete-password">輸入你自己的密碼，確認永久刪除
+                <input type="password" id="deletePassword" autocomplete="current-password" maxlength="128">
+            </label>
+            <p id="deleteResult" class="verify-result hidden" role="status"></p>
+            <div class="card-actions">
+                <button type="button" class="secondary-btn" data-action="closeDeleteDialog">取消</button>
+                <button type="button" class="danger-btn" id="deleteConfirmBtn" data-action="confirmDelete">永久刪除</button>
+            </div>
+        </div>
+    </div>
+
         <!-- 技術員：稱重模組佈建與維護 -->
     <div id="techZone" class="teacher-panel hidden">
 

@@ -709,9 +709,10 @@ function getValidIdToken() {
  */
 let API_TIMEOUT_MS = 25000;        // let：測試可以調短
 let lastTimeoutAt = 0;             // 最近一次請求逾時的時間（refreshAll 用來判斷這次有沒有真的更新到）
-function timeoutFor(endpoint) {
+function timeoutFor(endpoint, method = 'GET') {
     if (String(endpoint).startsWith('/plate/scan')) return 90000;       // 上傳照片＋辨識
     if (String(endpoint).startsWith('/admin/sync')) return 180000;      // 名冊、菜單同步要數十秒
+    if (method === 'DELETE' && String(endpoint).startsWith('/admin/')) return 180000;   // 刪整班連同全部紀錄
     return API_TIMEOUT_MS;
 }
 async function fetchWithTimeout(url, options = {}, ms = API_TIMEOUT_MS) {
@@ -747,7 +748,7 @@ async function apiRequest(endpoint, method = 'GET', body = null) {
     options.body = JSON.stringify(body);
   }
 
-  const response = await fetchWithTimeout(`${API_BASE_URL}${endpoint}`, options, timeoutFor(endpoint));
+  const response = await fetchWithTimeout(`${API_BASE_URL}${endpoint}`, options, timeoutFor(endpoint, method));
   
   // 解析回應，後端會在 body 中回傳 success/message
   const data = await response.json().catch(() => ({ 
