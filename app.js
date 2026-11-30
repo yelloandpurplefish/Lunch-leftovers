@@ -2826,7 +2826,7 @@ function renderPlate(scan, ctx) {
     let blocked = '';
     if (scan) blocked = '今天已經拍過了。結果有誤請找管理員更正。';
     else if (!ctx.served) blocked = '今天沒有供餐，不需要拍餐盤。';
-    else if (!plateState.ready) blocked = `⚠️ ${(ctx.model && ctx.model.note) || '辨識模型尚未接上'}，暫時不能拍。`;
+    else if (!plateState.ready) blocked = `⚠️ ${(ctx.model && ctx.model.note) || '餐盤辨識模型暫時無法使用'}，暫時不能拍。`;
 
     if (btn) {
         btn.disabled = Boolean(blocked);
@@ -2851,7 +2851,7 @@ function plateFeedbackHtml(scan) {
             <p>${f.message || ''}</p>
             <p class="field-hint">剩約 ${scan.leftoverPct}%（${scan.label || ''}）
                 ${scan.source === 'admin' ? '　管理員已更正' : ''}
-                ${scan.stub ? html`　<strong>（開發用假結果，模型尚未接上）</strong>` : ''}</p>
+                ${scan.stub ? html`　<strong>（開發用假結果，不是模型判斷的）</strong>` : ''}</p>
         </div>`;
 }
 

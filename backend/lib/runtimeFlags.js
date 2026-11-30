@@ -17,17 +17,17 @@ function debugRoutesEnabled(env = process.env) {
 }
 
 /**
- * 餐盤辨識要不要用開發用的假結果（見 lib/plateModel.js）。
+ * 餐盤辨識要不要改用開發用的假結果（見 lib/plateModel.js）。
  *
- * 真模型還沒接上時，前端流程仍要能從頭走到尾地測。
- * 正式環境一律不給——假結果會被當成真的回饋給學生，下一輪還會拿來發幣。
- * 預設只在連模擬器時開；連正式庫做展示時可以明講 PLATE_MODEL_STUB=true。
+ * 真模型已經接上，預設一律用模型。假結果只留給自動測試：
+ * 同一張照片永遠得到同一個級距，測試才能指定「這張要判成光盤」。
+ * 要用必須連模擬器、而且明講 PLATE_MODEL_STUB=true。
  */
 function plateStubEnabled(env = process.env) {
   // 假結果會發真的 ESG 幣：只要連的不是模擬器就一律不給，不論 NODE_ENV 或 PLATE_MODEL_STUB 怎麼設
   if (!env.FIRESTORE_EMULATOR_HOST) return false;
   if (env.NODE_ENV === 'production') return false;
-  return env.PLATE_MODEL_STUB !== 'false';
+  return env.PLATE_MODEL_STUB === 'true';
 }
 
 /**

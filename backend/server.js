@@ -240,6 +240,8 @@ app.listen(PORT, async () => {
   console.log(`🚀 伺服器運行在 http://localhost:${PORT}`);
   // 每 10 分鐘請求自己一次，避免免費主機閒置休眠（見 lib/selfPing.js；沒設對外網址就不啟動）
   startSelfPing();
+  // 餐盤辨識模型先在背景載入並暖機（不等它；失敗只寫日誌，拍照會回 503，見 lib/plateModel.js）
+  require('./lib/plateModel').preload();
   console.log(`📊 健康檢查: http://localhost:${PORT}/health`);
   console.log(`🌐 前端頁面: http://localhost:${PORT}`);
 

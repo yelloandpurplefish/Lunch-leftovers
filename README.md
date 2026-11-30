@@ -79,6 +79,8 @@ food-guardian/
 │   │   ├── user.js
 │   │   ├── task.js
 │   │   └── ...
+│   ├── models/
+│   │   └── plate-classifier/  # 餐盤辨識模型（TF.js：model.json、權重分片、metadata.json）
 │   ├── server.js          # 主伺服器
 │   ├── package.json       # 後端依賴
 │   └── .env.example       # 環境變數範本
@@ -114,7 +116,7 @@ food-guardian/
 
 ### 🍱 紀錄與回饋
 - **全班剩食紀錄：** 午餐長（或導師）把每道菜的桶子依序放上秤，單純記錄全班剩多少
-- **今日午餐（拍餐盤）：** 學生吃完拍一張照片，依剩餘量給回饋與 ESG 幣（模型端點預留中，見 `backend/lib/plateModel.js`）；
+- **今日午餐（拍餐盤）：** 學生吃完拍一張照片，依剩餘量給回饋與 ESG 幣（模型見下方「餐盤辨識模型」）；
   老師可看本班結果（唯讀）
 - **管理員專區：** 分頁（總覽／班級／帳號／設定／同步／資料檢查）。先選班級或搜尋帳號再操作；
   可替任何班稱重（秤連不上時手動輸入）、更正任何學生的餐盤結果、調整 ESG、改家長綁定、指定導師與午餐長
@@ -172,6 +174,20 @@ food-guardian/
 - **Node.js + Express** - API 服務器
 - **firebase-admin** - 用服務帳戶讀寫 Firestore（不受安全規則限制，權限全在後端判斷）
 - **Helmet、CORS、速率限制**
+- **TensorFlow.js（WASM 後端）＋ sharp** - 餐盤辨識（見下方）
+
+### 餐盤辨識模型
+- 模型檔：`backend/models/plate-classifier/`（Keras 轉出的 TF.js layers-model，MobileNetV2 底，四類：
+  `0-3%`、`4-20%`、`21-50%`、`51-100%`）；程式在 `backend/lib/plateModel.js`
+- 在後端跑：學生改不了結果，發 ESG 幣才可信。照片只用來辨識，不會存下來
+- 流程：sharp 解 JPEG／PNG／WebP、依 EXIF 轉正、拉伸成 224×224 → 像素 ÷ 127.5 − 1 → 模型 → 四類機率
+- **級距看機率最高的那一類**（決定回饋與幣）；畫面上的「剩約幾 %」是各類中點的機率加權平均，
+  再夾回該級距的範圍內，所以數字和級距不會互相矛盾
+- 每筆結果記著模型版本（`模型名@檔案雜湊`）與信心度，管理員更正時會保留模型原本的判定，之後校正模型用得到
+- 伺服器啟動時先載入並暖機；載入失敗時學生拍照會暫停（回 503），原因寫在伺服器日誌
+- **換模型**：把新的轉檔結果（`model.json`、`group1-shard*.bin`、`metadata.json`）整包換進同一個資料夾再重啟。
+  `metadata.json` 的 `classes` 必須是「下限-上限%」，而且每一類的中點要落在不同的餐盤級距，否則拒絕載入
+- 自動測試可設 `PLATE_MODEL_STUB=true` 改用假結果（只在連模擬器時有效）
 
 ### 資料庫
 - **Firebase Firestore**（帳號密碼自己管：bcrypt 雜湊存在 `users`，不使用 Firebase Authentication）

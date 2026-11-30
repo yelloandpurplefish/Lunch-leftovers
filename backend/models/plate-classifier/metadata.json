@@ -1,0 +1,14 @@
+{
+  "modelName": "lunch-leftover-classifier",
+  "modelFormat": "layers-model",
+  "imageSize": 224,
+  "inputNormalization": "(pixel / 127.5) - 1.0",
+  "classes": [
+    "0-3%",
+    "4-20%",
+    "21-50%",
+    "51-100%"
+  ],
+  "valAccuracy": 1.0,
+  "valLoss": 0.000115
+}
