@@ -191,6 +191,20 @@ const adminPublishNotice = handle('發布公告', async (req, res) => {
   return res.status(201).json({ success: true, message: `已發布給 ${r.scopeLabel}`, id: r.id });
 });
 
+/**
+ * DELETE /api/admin/notices/:id
+ * 刪掉一則公告：所有收件人那邊同時消失（一則公告只存一份），未讀數下次更新就會扣掉。
+ */
+const adminDeleteNotice = handle('刪除公告', async (req, res) => {
+  const id = String(req.params.id || '');
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return bad(res, 400, '公告編號不正確');
+  const ref = db.collection(COL.notices).doc(id);
+  const snap = await ref.get();
+  if (!snap.exists) return bad(res, 404, '這則公告已經不存在');
+  await ref.delete();
+  return res.status(200).json({ success: true, message: `已刪除公告「${snap.data().title || ''}」`, id });
+});
+
 // ── 管理員：問題回報 ────────────────────────────────────────────────
 
 /** GET /api/admin/reports?status=open|all|new|in_progress|resolved|wontfix */
@@ -239,10 +253,21 @@ const adminUpdateReport = handle('更新問題回報', async (req, res) => {
   });
 });
 
+/** DELETE /api/admin/reports/:id — 刪掉一則問題回報（連同處理歷程）；回報的人那邊也看不到了。 */
+const adminDeleteReport = handle('刪除問題回報', async (req, res) => {
+  const id = String(req.params.id || '');
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return bad(res, 400, '回報編號不正確');
+  const ref = db.collection(COL.issueReports).doc(id);
+  const snap = await ref.get();
+  if (!snap.exists) return bad(res, 404, '這則回報已經不存在');
+  await ref.delete();
+  return res.status(200).json({ success: true, message: '已刪除這則問題回報', id });
+});
+
 module.exports = {
   REPORT_STATUS,
   getMyNotices, getUnread, markSeen,
   createReport, getMyReports,
-  adminListNotices, adminPublishNotice,
-  adminListReports, adminUpdateReport,
+  adminListNotices, adminPublishNotice, adminDeleteNotice,
+  adminListReports, adminUpdateReport, adminDeleteReport,
 };

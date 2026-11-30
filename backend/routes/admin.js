@@ -72,8 +72,10 @@ router.delete('/lottery-prizes/:id', ...adminOnly, poolCtl.deletePrize);
 // 系統公告（發布＋紀錄）、問題回報（處理階段）、待處理獎勵（發放／取消退幣）
 router.get('/notices', ...adminOnly, noticeCtl.adminListNotices);
 router.post('/notices', ...adminOnly, noticeCtl.adminPublishNotice);
+router.delete('/notices/:id', ...adminOnly, noticeCtl.adminDeleteNotice);
 router.get('/reports', ...adminOnly, noticeCtl.adminListReports);
 router.patch('/reports/:id', ...adminOnly, noticeCtl.adminUpdateReport);
+router.delete('/reports/:id', ...adminOnly, noticeCtl.adminDeleteReport);
 router.get('/rewards', ...adminOnly, rewardCtl.listRewards);
 router.patch('/rewards/:kind/:id', ...adminOnly, rewardCtl.handleReward);
 router.get('/bucket-tare', ...adminOnly, getBucketTare);

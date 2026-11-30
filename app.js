@@ -1921,6 +1921,7 @@ const RULE_LABELS = {
     'intake.fallbackOverweightBmi': ['查無年齡性別時的過重界線', 'BMI'],
     'parent.signInReward': ['家長每日簽到，孩子得到', 'ESG'],
     'leaderboard.size': ['個人英雄榜顯示前幾名', '人'],
+    'support.emptyBucketG': ['空桶門檻：本班這桶低於、別班高於才顯示別班', 'g'],
 };
 
 function ruleInput(path, value, def) {
@@ -3013,32 +3014,18 @@ async function loadSupportDishes(opts) {
 /**
  * 一道菜的跨班狀況。支援卡片與紀錄面板共用這一段。
  *
- * 常態顯示後要處理四種情況，而不是只有「缺貨且有人能幫」：
- *   本班缺 + 別班有   → 去哪一班拿（主要用途）
- *   本班缺 + 別班沒有 → 明說沒有，並告知會自動更新，免得一直重按
- *   本班有剩 + 別班缺 → 可以主動提供（這是舊版完全看不到的情況）
- *   都還有            → 只報個數字，不喧賓奪主
+ * 只有一個「空桶門檻」（管理員面板「設定」可調），後端已經照它篩好：
+ *   本班這桶還高於門檻          → 不顯示別班
+ *   本班低於門檻 + 別班高於門檻 → 去哪一班拿
+ *   本班低於門檻 + 別班都不夠   → 明說沒有，並告知會自動更新，免得一直重按
  */
 function renderCrossClass(d) {
+    if (!d.shortage) return '';
     const others = d.otherClasses || [];
     if (!others.length) {
-        return d.shortage ? html`<p class="field-hint">本班快吃完了，目前沒有其他班的紀錄——別班陸續記錄後會自動更新。</p>` : html`<p class="field-hint">其他班今天還沒記錄這道菜。</p>`;
+        return html`<p class="field-hint">本班這桶快空了，其他班目前也沒有剩夠多的——別班陸續記錄後會自動更新。</p>`;
     }
-
-    // 對方也低於門檻時要講明，免得白跑一趟
-    const label = (o) => html`${classText(o)} ${o.leftoverG}g${(o.shortage ? html`<span class="offer-warn">（他們也快沒了）</span>` : '')}`;
-
-    const offers = others.filter((o) => o.canOffer);
-    if (d.shortage) {
-        return offers.length ? html`<p class="dish-help">🤝 去這些班拿：${html.join(offers.map(label), '、')}</p>` : html`<p class="field-hint">本班快吃完了，其他班也都只剩一點：${html.join(others.map(label), '、')}</p>`;
-    }
-
-    const needy = others.filter((o) => o.shortage);
-    if (needy.length) {
-        return html`<p class="dish-share">💪 本班還有，這些班缺：${html.join(needy.map((o) => html`${classText(o)}只剩 ${o.leftoverG}g`), '、')}</p>`;
-    }
-    return html`<p class="dish-other">其他班：${html.join(others.map((o) =>
-        html`${classText(o)} ${o.leftoverG}g`), '、')}</p>`;
+    return html`<p class="dish-help">🤝 去這些班拿：${html.join(others.map((o) => html`${classText(o)} ${o.leftoverG}g`), '、')}</p>`;
 }
 
 /** 在卡片上顯示資料截至時間與輪詢狀態。 */

@@ -1223,7 +1223,16 @@ async function loadAdminNotices() {
             <p class="notice-meta">${fmtAt(n.createdAt)}・發給 ${n.scopeLabel}${n.createdByName ? html`・${n.createdByName}` : ''}${n.kind === 'personal' ? '・個人通知' : ''}</p>
             <h4>${n.title}</h4>
             <p class="notice-body">${n.body}</p>
+            <div class="card-actions"><button class="small danger-btn" data-action="deleteNotice" data-id="${n.id}" data-title="${n.title}">刪除</button></div>
         </article>`)) : html`<p class="empty-state">還沒有發布過公告</p>`);
+}
+
+/** 刪掉一則公告：所有收件人那邊同時消失。 */
+async function deleteNotice(el) {
+    if (!confirm(`確定刪除公告「${el.dataset.title}」？\n所有收到的人那邊會同時消失，無法復原。`)) return;
+    el.disabled = true;
+    if (await adminCall('DELETE', `/admin/notices/${encodeURIComponent(el.dataset.id)}`)) await loadAdminNotices();
+    else el.disabled = false;
 }
 
 /** 範圍是年級、班級、個人時，才顯示對應的選單。 */
@@ -1355,8 +1364,17 @@ async function loadAdminReports() {
                 <select id="reportStatus-${r.id}" aria-label="處理階段">${statusOptions(r.status)}</select>
                 <input type="text" id="reportNote-${r.id}" maxlength="500" placeholder="說明（回報的人看得到，選填）">
                 <button class="small" data-action="updateReport" data-id="${r.id}">更新</button>
+                <button class="small danger-btn" data-action="deleteReport" data-id="${r.id}">刪除</button>
             </div>
         </article>`)) : html`<p class="empty-state">沒有符合的回報</p>`)}`);
+}
+
+/** 刪掉一則問題回報（連同處理歷程）；回報的人那邊也看不到了。 */
+async function deleteReport(el) {
+    if (!confirm('確定刪除這則問題回報（連同處理歷程）？\n回報的人那邊也會看不到，無法復原。')) return;
+    el.disabled = true;
+    if (await adminCall('DELETE', `/admin/reports/${encodeURIComponent(el.dataset.id)}`)) await loadAdminReports();
+    else el.disabled = false;
 }
 
 async function updateReport(el) {
@@ -1380,6 +1398,8 @@ Object.assign(ACTION_HANDLERS, {
     savePoolPrize: (el) => savePoolPrize(el),
     deletePoolPrize: (el) => deletePoolPrize(el),
     updateReport: (el) => updateReport(el),
+    deleteReport: (el) => deleteReport(el),
+    deleteNotice: (el) => deleteNotice(el),
     openClassFromOverview: (el) => openClassFromOverview(el),
     selectClass: (el) => selectClass(el),
     filterClassPicker: () => filterClassPicker(),

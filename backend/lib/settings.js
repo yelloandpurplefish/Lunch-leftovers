@@ -87,12 +87,13 @@ const LIMITS = {
   'intake.fallbackOverweightBmi': [5, 60],
   'parent.signInReward': [0, 100],
   'leaderboard.size': [1, 100],
+  'support.emptyBucketG': [0, 50000],
 };
 
 /** 只能是整數的參數：幣與人數沒有小數。 */
 const INTEGER = new Set([
   'plate.rewards.clean', 'plate.rewards.little', 'plate.rewards.half', 'plate.rewards.most',
-  'parent.signInReward', 'leaderboard.size',
+  'parent.signInReward', 'leaderboard.size', 'support.emptyBucketG',
 ]);
 
 /**

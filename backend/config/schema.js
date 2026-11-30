@@ -141,6 +141,15 @@ const TUNABLE_DEFAULTS = {
   leaderboard: {
     size: 20,
   },
+
+  /**
+   * 今日各菜品剩餘量（跨班支援）的「空桶門檻」，公克。
+   * 本班這一桶低於門檻、而且別班同一道菜高於門檻，才顯示那些班（去那裡拿）；
+   * 本班還高於門檻就不顯示別班。
+   */
+  support: {
+    emptyBucketG: 300,
+  },
 };
 
 /** 可調參數存放的位置：system_config 集合下的這份文件。*/
@@ -176,17 +185,6 @@ function plateTier(pct) {
   const p = Math.min(100, Math.max(0, Math.round(Number(pct) || 0)));
   return PLATE.tiers.find((t) => p >= t.minPct && p <= t.maxPct) || PLATE.tiers[PLATE.tiers.length - 1];
 }
-
-// ── 跨班支援：門檻 ──────────────────────────────────────────────────
-const SUPPORT = {
-  /**
-   * 本班某道菜「剩餘量不足」的判定：剩餘克數 ÷ 當餐供應克數 < 此比例。
-   * 只有在本班此菜品低於門檻時，才顯示其他班是否還有這道菜（使用者指定行為）。
-   */
-  shortageRatio: 0.15,
-  /** 其他班要被視為「還有這道菜」的最低剩餘克數，避免顯示幾乎見底的班級。*/
-  minOfferGrams: 300,
-};
 
 // ── 稱重模組（IoT）────────────────────────────────────────────────
 /**
@@ -279,10 +277,10 @@ const ids = {
 // ── 統計 ────────────────────────────────────────────────────────────
 const STATS = {
   /**
-   * 減碳量的換算（使用者指定）：人均剩食克數 × 1.25 ＝ 二氧化碳當量（g CO₂e）。
+   * 減碳量的換算（使用者指定）：人均剩食克數 × 2.5 ＝ 二氧化碳當量（g CO₂e）。
    * 這是全校統一的簡化係數，跟菜色資料庫裡每道菜各自的碳排係數無關。
    */
-  co2ePerGram: 1.25,
+  co2ePerGram: 2.5,
 };
 
 module.exports = {
@@ -299,7 +297,6 @@ module.exports = {
   COIN_HOLDER_ROLES,
   PLATE,
   plateTier,
-  SUPPORT,
   BUCKET_LAYOUT,
   BUCKET_TYPES,
   SLOT_BUCKET_TYPE,

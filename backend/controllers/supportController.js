@@ -1,15 +1,10 @@
 /**
  * 跨班支援：細到「每班每個菜品」的剩餘量。
  *
- * 規則（使用者指定，已於此版改變）：
- *   **每道菜一律附上其他班的狀況**，不再等本班低於門檻才顯示。
- *   原本的設計是「沒有需求就不顯示」，改為常態顯示的理由是：
- *   午餐長在記錄當下就需要知道「這道菜別班還有沒有」才能決定去拿或提供，
- *   等到跌破門檻才出現已經來不及——那時菜多半也被其他班拿走了。
- *
- * 門檻仍在 config/schema.js 的 SUPPORT，但**只用於標示，不再過濾資料**：
- *   shortageRatio  本班剩餘比低於此值 → 標為 shortage（UI 強調「本班快沒了」）
- *   minOfferGrams  別班剩餘低於此值 → canOffer=false（UI 標為「只剩一點」）
+ * 規則（使用者指定）：只有一個「空桶門檻」（公克，管理員面板可調，support.emptyBucketG）。
+ *   本班這一桶 < 門檻（shortage）  → 列出同一道菜 > 門檻的別班（去那裡拿）
+ *   本班這一桶 ≥ 門檻              → 不列別班
+ *   別班 ≤ 門檻                    → 不列（去了也拿不到）
  *
  * 查詢方式：**整間學校當日只查一次**，再於記憶體依 dishId 分組。
  * 常態顯示若沿用「每道菜查一次」會變成每次請求 6 次查詢；
@@ -20,7 +15,15 @@
  * 本功能只提供資訊，不發幣（個人發幣只有「拍餐盤」與「家長簽到」兩項）。
  */
 const { db } = require('../config/firebase');
-const { COL, SUPPORT } = require('../config/schema');
+const { COL } = require('../config/schema');
+const { getSettings } = require('../lib/settings');
+
+/** 目前的空桶門檻（公克）。 */
+async function emptyBucketG() {
+  const s = await getSettings();
+  const v = Number(s.support && s.support.emptyBucketG);
+  return Number.isFinite(v) && v >= 0 ? v : 300;
+}
 const { today, isYmd } = require('../lib/dates');
 const { targetClassId } = require('../middleware/auth');
 const { classLabel } = require('../lib/roster');
@@ -33,14 +36,8 @@ function ratioOf(row) {
   return Number(row.leftoverG || 0) / supplied;
 }
 
-/**
- * 把別班的剩餘量列轉成回應格式。
- *
- * `shortage` 是**該班自己**是否也低於門檻；`canOffer` 是剩餘量是否值得跑一趟。
- * 兩者都不過濾資料，只是讓 UI 能區分「可以去拿」與「他們也快沒了」——
- * 不然會發生「跑去別班才發現人家只剩一點」的白跑。
- */
-function toOffer(o) {
+/** 把別班的剩餘量列轉成回應格式。 */
+function toOffer(o, threshold) {
   const ratio = ratioOf(o);
   const leftoverG = Math.round(Number(o.leftoverG || 0));
   return {
@@ -50,8 +47,8 @@ function toOffer(o) {
     classLabel: classLabel(o.grade, o.className || o.classId),
     leftoverG,
     remainingPct: Math.round(ratio * 100),
-    shortage: ratio < SUPPORT.shortageRatio,
-    canOffer: leftoverG >= SUPPORT.minOfferGrams,
+    shortage: leftoverG < threshold,
+    canOffer: leftoverG > threshold,
     updatedAt: o.updatedAt && typeof o.updatedAt.toMillis === 'function'
       ? o.updatedAt.toMillis() : null,
   };
@@ -94,12 +91,13 @@ const getDishStatus = async (req, res) => {
       .where('date', '==', date)
       .get();
 
+    const threshold = await emptyBucketG();
     if (mineSnap.empty) {
       return res.status(200).json({
         success: true,
         date,
         classId,
-        threshold: SUPPORT,
+        threshold: { emptyBucketG: threshold },
         dishes: [],
         generatedAt: Date.now(),
         message: '今天還沒有紀錄，午餐長完成辨識後才會顯示各菜品剩餘量',
@@ -112,12 +110,14 @@ const getDishStatus = async (req, res) => {
 
     const dishes = mine.map((row) => {
       const ratio = ratioOf(row);
-      // 剩餘量多的排前面，午餐長一眼就知道該去哪一班
-      const others = (byDish.get(row.dishId) || [])
+      const shortage = Math.round(Number(row.leftoverG || 0)) < threshold;
+      // 本班低於門檻才列別班，而且只列高於門檻的；剩餘量多的排前面
+      const others = shortage ? (byDish.get(row.dishId) || [])
         .filter((o) => o.classId !== classId)
-        .map(toOffer)
+        .map((o) => toOffer(o, threshold))
+        .filter((o) => o.canOffer)
         .sort((a, b) => b.leftoverG - a.leftoverG)
-        .slice(0, 10);
+        .slice(0, 10) : [];
 
       return {
         slot: row.slot,
@@ -127,10 +127,9 @@ const getDishStatus = async (req, res) => {
         suppliedG: Math.round(Number(row.suppliedG || 0)),
         leftoverG: Math.round(Number(row.leftoverG || 0)),
         remainingPct: Math.round(ratio * 100),
-        shortage: ratio < SUPPORT.shortageRatio,
+        shortage,
         otherClasses: others,
-        // 有幾個班真的拿得出來（≥ minOfferGrams），UI 用來決定要不要強調
-        offerCount: others.filter((o) => o.canOffer).length,
+        offerCount: others.length,
       };
     });
 
@@ -139,10 +138,7 @@ const getDishStatus = async (req, res) => {
       success: true,
       date,
       classId,
-      threshold: {
-        shortagePct: Math.round(SUPPORT.shortageRatio * 100),
-        minOfferGrams: SUPPORT.minOfferGrams,
-      },
+      threshold: { emptyBucketG: threshold },
       dishes,
       // 前端據此顯示「資料截至幾點幾分」。跨班資料會隨其他班陸續記錄而變動，
       // 使用者必須知道手上這份是什麼時候的，否則容易誤判別班還有沒有。
@@ -154,9 +150,6 @@ const getDishStatus = async (req, res) => {
         withHelp: shortages.filter((d) => d.offerCount > 0).length,
         // 本班缺貨但目前沒人能支援 → 前端會繼續輪詢等別班記錄
         awaitingHelp: shortages.filter((d) => d.offerCount === 0).length,
-        // 本班有剩、而別班缺這道菜 → 可以主動提供
-        canShare: dishes.filter((d) => !d.shortage
-          && (d.otherClasses || []).some((o) => o.shortage)).length,
       },
     });
   } catch (error) {
@@ -188,6 +181,8 @@ const getDishAcrossClasses = async (req, res) => {
     if (mineSnap.empty) return bad(res, 404, '本班今天沒有這道菜的紀錄');
     const mine = mineSnap.docs[0].data();
     const ratio = ratioOf(mine);
+    const threshold = await emptyBucketG();
+    const shortage = Math.round(Number(mine.leftoverG || 0)) < threshold;
 
     const othersSnap = await db.collection(COL.dishLeftovers)
       .where('schoolId', '==', mine.schoolId || null)
@@ -197,10 +192,12 @@ const getDishAcrossClasses = async (req, res) => {
       .limit(10)
       .get();
 
-    const otherClasses = othersSnap.docs
+    // 規則同上：本班低於門檻才列別班，而且只列高於門檻的
+    const otherClasses = shortage ? othersSnap.docs
       .map((d) => d.data())
       .filter((o) => o.classId !== classId)
-      .map(toOffer);
+      .map((o) => toOffer(o, threshold))
+      .filter((o) => o.canOffer) : [];
 
     return res.status(200).json({
       success: true,
@@ -208,13 +205,14 @@ const getDishAcrossClasses = async (req, res) => {
       dishId,
       dishName: mine.dishName,
       remainingPct: Math.round(ratio * 100),
-      shortage: ratio < SUPPORT.shortageRatio,
+      shortage,
+      threshold: { emptyBucketG: threshold },
       otherClasses,
-      offerCount: otherClasses.filter((o) => o.canOffer).length,
+      offerCount: otherClasses.length,
       generatedAt: Date.now(),
-      message: otherClasses.some((o) => o.canOffer)
-        ? `${otherClasses.filter((o) => o.canOffer).length} 個班級還有${mine.dishName}`
-        : `目前沒有其他班級拿得出${mine.dishName}`,
+      message: !shortage ? `本班的${mine.dishName}還高於 ${threshold} g，不需要去別班拿`
+        : otherClasses.length ? `${otherClasses.length} 個班級還有${mine.dishName}`
+          : `目前沒有其他班級的${mine.dishName}高於 ${threshold} g`,
     });
   } catch (error) {
     console.error('取得跨班菜品分布失敗:', error);
