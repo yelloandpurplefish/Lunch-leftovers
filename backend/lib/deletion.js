@@ -85,6 +85,8 @@ const USER_DATA = [
   { col: COL.parentSignIns, field: 'parentId', label: '家長簽到紀錄' },
   { col: COL.issueReports, field: 'userId', label: '問題回報' },
   { col: COL.notices, field: 'scope.userId', label: '個人通知' },
+  // 家長分享物資的登記（含家長姓名）。已加入獎池的獎品留著：那是學校的東西，獎品上沒有家長的資料
+  { col: COL.donations, field: 'parentUserId', label: '分享物資登記' },
 ];
 
 /** 屬於一個班的資料（刪班級時一起刪）。 */

@@ -165,10 +165,11 @@ const getChildStatus = async (req, res) => {
       signInReward(),
     ]);
 
-    // 今天全班各菜剩多少（讓家長知道孩子今天的午餐內容與全班狀況）
+    // 今天全班剩多少（現在是所有菜色合併稱重的一筆，slot = all；以前的資料是各菜一筆）
     const classDishes = leftoverSnap.docs.map((d) => {
       const x = d.data();
       return {
+        slot: x.slot || null,
         dishName: x.dishName,
         category: x.category,
         remainingPct: Math.round(Number(x.remainingRatio || 0) * 100),

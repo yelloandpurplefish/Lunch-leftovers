@@ -9,9 +9,11 @@
 //   班級     左邊選班 → 右邊是這班的全部：導師、午餐長、這天的稱重（含秤連不上時的手動輸入）、
 //            學生名冊與餐盤結果（可以直接更正）
 //   帳號     搜尋或依角色瀏覽 → 點一個人打開操作面板，依角色顯示能做的事
-//   設定／同步  發幣額度與建議攝取、商城、桶型皮重；Google 試算表同步
+//   設定／同步  發幣額度與建議攝取、打菜份量、剩食記錄方式、商城、抽獎獎池、廚餘桶皮重；Google 試算表同步
 //   資料檢查  一致性檢查與 ESG 餘額對帳
 //   獎勵     學生兌換與抽到的實體獎品：待處理 → 已發放；兌換可以取消並退幣
+//            家長分享的物資：確認收到 → 加入抽獎獎池（或婉拒）
+//   報表     Excel 匯出：團膳建議供應量、菜色喜好統計與建議
 //   公告     發布系統公告（全系統、年級、班級、個人，可含家長）與發布紀錄
 //   回報     系統問題回報：標記處理階段，已結案的從「全部」調出來
 //
@@ -131,7 +133,8 @@ async function adminTab(el) {
         await loadLotteryPool();
         await loadBucketTare();
     }
-    if (tab === 'rewards') await loadAdminRewards();
+    if (tab === 'rewards') await Promise.all([loadAdminRewards(), loadAdminDonations()]);
+    if (tab === 'exports') initExportDates();
     if (tab === 'notices') await loadAdminNotices();
     if (tab === 'reports') await loadAdminReports();
     if (tab === 'health') {
@@ -150,7 +153,7 @@ function showTab(tab) {
 
 // ── 總覽 ─────────────────────────────────────────────────────────
 
-const WEIGH_LABEL = { none: '未開始', measuring: '稱重中', done: '已完成' };
+const WEIGH_LABEL = { none: '未記錄', measuring: '記錄中', done: '已記錄' };
 
 async function loadAdminOverviewPane() {
     const box = $id('adminOverview');
@@ -505,7 +508,7 @@ async function quickPlate(el) {
     if (data) await loadClassDetail();
 }
 
-// ── 班級：稱重（任何班、任何日期；秤連不上時手動輸入）──────────────
+// ── 班級：這天的剩食紀錄（所有菜色合併稱重；任何班、任何日期）──────────────
 
 const SCALE_LABEL = {
     ok: '穩定', unstable: '還在晃', no_load: '秤上沒有東西', offline: '秤離線', overload: '超出量程', disabled: '這班沒有綁秤',
@@ -517,74 +520,52 @@ async function loadClassWeighing() {
     const q = `classId=${encodeURIComponent(adminState.classId)}&date=${adminState.date}`;
     const data = await adminCall('GET', `/record/weigh-queue?${q}`, null, { quiet: true });
     if (!data) { setHtml(box, html`<p class="field-hint">載入失敗</p>`); return; }
-
-    if (data.status === 'none') {
-        setHtml(box, data.menuReady ? html`<p class="field-hint">這天還沒開始紀錄。</p>
-               <button class="small" data-action="adminStartWeigh">開始這天的紀錄</button>` : html`<p class="field-hint">這天沒有菜單（或不供餐），不需要稱重。</p>`);
+    if (!data.menuReady || data.problem) {
+        setHtml(box, html`<p class="field-hint">${data.problem || '這天沒有菜單（或不供餐），不需要記錄。'}</p>`);
         return;
     }
-
     const s = data.scale || {};
-    const blocked = (data.blocked || []).filter(Boolean);
-    const p = data.progress || {};
-    const summary = adminState.detail && adminState.detail.weighing;
+    const rec = data.recorded;
+    const scaleLine = data.mode === 'scale'
+        ? html`　秤：${SCALE_LABEL[s.state] || s.state || '—'}${s.netG !== null && s.netG !== undefined ? `（${Math.round(s.netG)} g）` : ''}
+               ${data.tare && data.tare.ok ? html`，廚餘桶 ${data.tare.tareG} g` : html`，<strong>廚餘桶還沒設定空桶重</strong>`}`
+        : '';
     setHtml(box, html`
-        <p class="field-hint">
-            狀態：<strong>${WEIGH_LABEL[data.status] || data.status}</strong>　進度 ${p.done}/${p.total}
-            　秤：${SCALE_LABEL[s.state] || s.state || '—'}${s.netG != null ? `（${Math.round(s.netG)} g）` : ''}
-            ${s.state !== 'ok' ? html`　<strong>秤讀不到時，用「手動」填秤上讀數（含桶）</strong>` : ''}
-        </p>
-        ${blocked.length ? html`<div class="weigh-block">⚠️ ${html.join(blocked, html`<br>`)}<br><span class="field-hint">到「設定 → 桶型扣重」設定後再量</span></div>` : ''}
-        <div class="table-scroll"><table class="data-table stack-sm">
-            <thead><tr><th>菜色</th><th>桶型</th><th class="num">剩餘</th><th>記錄</th></tr></thead>
-            <tbody>${html.join(data.queue.map((d) => html`
-                <tr class="${d.weighed ? 'done' : ''}">
-                    <td>${d.slotLabel}　${d.dishName}</td>
-                    <td>${d.bucketLabel}${d.tareG != null ? html`<small>（皮重 ${d.tareG} g）</small>` : ''}</td>
-                    <td class="num">${d.weighed ? html`<strong>${d.leftoverG}</strong> g` : html`<span class="weigh-pending">待量</span>`}</td>
-                    <td class="weigh-ops">
-                        <button class="small" data-action="adminWeighScale" data-slot="${d.slot}" ${blocked.length ? 'disabled' : ''}>讀秤</button>
-                        <input type="number" class="mini-input" min="0" step="1" placeholder="讀數 g" id="manual-${d.slot}" aria-label="秤上讀數（含桶）">
-                        <button class="secondary-btn small" data-action="adminWeighManual" data-slot="${d.slot}" ${blocked.length ? 'disabled' : ''}>手動</button>
-                        <button class="secondary-btn small" data-action="adminWeighEmptied" data-slot="${d.slot}">吃光</button>
-                    </td>
-                </tr>`))}
-            </tbody>
-        </table></div>
-        <div class="card-actions">
-            ${p.allDone && data.status !== 'done' ? html`<button class="small" data-action="adminFinalizeWeigh">完成這天的紀錄</button>` : ''}
-            ${data.status === 'done' && summary && summary.totalG != null ? html`<span class="field-hint">全班剩食 <strong>${Math.round(summary.totalG)}</strong> g</span>` : ''}
-            <button class="danger-btn small" data-action="adminResetWeigh">重設這天</button>
-        </div>`);
+        <p class="field-hint">記錄方式：<strong>${data.modeLabel}</strong>${scaleLine}　供餐 ${data.servings} 份</p>
+        ${rec ? html`<p>這天全班剩食 <strong>${rec.leftoverG}</strong> g（人均 ${rec.perCapitaG === null ? '—' : rec.perCapitaG} g）
+                <small class="field-hint">${rec.methodLabel}・${fmtAt(rec.weighedAt)}</small></p>`
+            : html`<p class="field-hint">這天還沒記錄。</p>`}
+        <div class="weigh-ops">
+            ${data.mode === 'scale' ? html`<button class="small" data-action="adminWeighScale" ${data.tare && data.tare.ok ? '' : 'disabled'}>讀秤記錄</button>` : ''}
+            <input type="number" class="mini-input" min="0" step="1" placeholder="剩食 g" id="adminWeighManualG" aria-label="全班剩食重量（公克，不含桶子）">
+            <button class="secondary-btn small" data-action="adminWeighManual">${data.mode === 'scale' ? '代為手動輸入' : '手動輸入'}</button>
+            <button class="secondary-btn small" data-action="adminWeighEmptied">全部吃光</button>
+            ${rec ? html`<button class="danger-btn small" data-action="adminResetWeigh">清除這天</button>` : ''}
+        </div>
+        <p class="field-hint">手動輸入填的是剩食公克數，不含桶子。再記一次會覆蓋這天原本的紀錄。</p>`);
 }
 
 const weighBody = (extra) => ({ classId: adminState.classId, date: adminState.date, ...extra });
 
-async function adminStartWeigh() {
-    if (await adminCall('POST', '/record/start', weighBody({}))) await loadClassDetail();
+async function adminWeighScale() {
+    if (await adminCall('POST', '/record/weigh', weighBody({}))) await loadClassDetail();
 }
 
-async function adminWeighScale(el) {
-    if (await adminCall('POST', '/record/weigh', weighBody({ slot: el.dataset.slot }))) await loadClassDetail();
+async function adminWeighManual() {
+    const input = $id('adminWeighManualG');
+    const v = input ? input.value.trim() : '';
+    if (v === '') return notify('請先填全班剩食重量（公克，不含桶子）', false);
+    if (await adminCall('POST', '/record/weigh', weighBody({ leftoverG: Number(v) }))) await loadClassDetail();
+    return null;
 }
 
-async function adminWeighManual(el) {
-    const input = $id('manual-' + el.dataset.slot);
-    const v = input ? input.value : '';
-    if (v === '') return notify('請先填秤上讀數（含桶，公克）', false);
-    if (await adminCall('POST', '/record/weigh', weighBody({ slot: el.dataset.slot, netG: Number(v) }))) await loadClassDetail();
-}
-
-async function adminWeighEmptied(el) {
-    if (await adminCall('POST', '/record/weigh', weighBody({ slot: el.dataset.slot, emptied: true }))) await loadClassDetail();
-}
-
-async function adminFinalizeWeigh() {
-    if (await adminCall('POST', '/record/finalize', weighBody({}))) await loadClassDetail();
+async function adminWeighEmptied() {
+    if (!confirm(`確定這班 ${adminState.date} 全部吃光？會記為 0 g。`)) return;
+    if (await adminCall('POST', '/record/weigh', weighBody({ emptied: true }))) await loadClassDetail();
 }
 
 async function adminResetWeigh() {
-    if (!confirm(`確定清除這班 ${adminState.date} 的稱重紀錄？量過的資料會全部刪掉。`)) return;
+    if (!confirm(`確定清除這班 ${adminState.date} 的剩食紀錄？`)) return;
     const q = `classId=${encodeURIComponent(adminState.classId)}&date=${adminState.date}`;
     if (await adminCall('DELETE', `/record/session?${q}`)) await loadClassDetail();
 }
@@ -1203,6 +1184,157 @@ async function cancelReward(el) {
     if (d) await loadAdminRewards(); else el.disabled = false;
 }
 
+// ── 家長分享的物資：確認收到 → 加入抽獎獎池（或婉拒）───────────────
+//
+// 跟獎品發放一樣當成正式紀錄：東西真的拿到手才「確認收到」，而且要填實收數量；
+// 加入獎池時選等級與權重，庫存就是實收數量。每一步後端都會檢查狀態、記下誰做的、通知家長。
+
+let donationView = 'pending';
+const DONATION_CHIP_ADMIN = { pending: 'pending', received: 'fulfilled', stocked: 'fulfilled', declined: 'cancelled', withdrawn: 'cancelled' };
+
+async function loadAdminDonations(el) {
+    if (el && el.dataset && el.dataset.view) donationView = el.dataset.view;
+    document.querySelectorAll('[data-action="loadAdminDonations"]').forEach((b) => b.classList.toggle('active', b.dataset.view === donationView));
+    const box = $id('adminDonationList');
+    if (!box) return;
+    setHtml(box, html`<p>載入中...</p>`);
+    const d = await adminCall('GET', `/admin/donations?view=${donationView}`, null, { quiet: true });
+    if (!d) { setHtml(box, html`<p>載入失敗</p>`); return; }
+    if (!d.donations.length) {
+        setHtml(box, html`<p class="empty-state">${donationView === 'pending' ? '目前沒有待處理的分享物資' : '還沒有處理紀錄'}</p>`);
+        return;
+    }
+    const tierOpts = html.join(Object.entries(d.tiers || {}).map(([k, t]) => opt(k, t, k === 'small')));
+    setHtml(box, html`<div class="table-scroll"><table class="data-table reward-table donation-table">
+        <thead><tr><th>登記時間</th><th>家長</th><th>班級</th><th>物資</th><th class="num">數量</th><th>交付方式</th><th>狀態</th><th>處理</th></tr></thead>
+        <tbody>${html.join(d.donations.map((x) => html`
+            <tr>
+                <td>${fmtAt(x.createdAt)}</td>
+                <td>${x.parentName || ''}${x.studentName ? html`<br><small>孩子：${x.studentName}</small>` : ''}</td>
+                <td>${x.classLabel || ''}</td>
+                <td>${x.itemName}${x.description ? html`<br><small>${x.description}</small>` : ''}</td>
+                <td class="num">${x.quantity}${x.receivedQty !== null ? html`<br><small>實收 ${x.receivedQty}</small>` : ''}</td>
+                <td>${x.deliveryLabel}</td>
+                <td><span class="status-chip st-${DONATION_CHIP_ADMIN[x.status] || 'pending'}">${x.statusLabel}</span>
+                    ${x.history.length ? html`<br><small>${html.join(x.history.slice(1).map((h) => html`${h.statusLabel}${h.byName ? `・${h.byName}` : ''}・${fmtAt(h.at)}${h.note ? `（${h.note}）` : ''}`), html`<br>`)}</small>` : ''}</td>
+                <td class="donation-ops">${donationOps(x, tierOpts)}</td>
+            </tr>`))}</tbody></table></div>`);
+}
+
+function donationOps(x, tierOpts) {
+    if (x.status === 'pending') {
+        return html`
+            <label class="mini-label">實收數量 <input type="number" class="mini-input" min="1" max="1000" step="1" value="${x.quantity}" id="dq-${x.id}"></label>
+            <input type="text" class="mini-text" maxlength="200" placeholder="備註；婉拒時寫原因" id="dn-${x.id}">
+            <button class="small" data-action="receiveDonation" data-id="${x.id}" data-name="${x.itemName}">確認收到</button>
+            <button class="small danger-btn" data-action="declineDonation" data-id="${x.id}" data-name="${x.itemName}">婉拒</button>`;
+    }
+    if (x.status === 'received') {
+        return html`
+            <input type="text" class="mini-text" maxlength="30" value="${x.itemName}" id="dp-${x.id}" aria-label="獎品名稱">
+            <select id="dt-${x.id}" aria-label="等級">${tierOpts}</select>
+            <label class="mini-label">權重 <input type="number" class="mini-input" min="1" step="1" value="10" id="dw-${x.id}"></label>
+            <button class="small" data-action="stockDonation" data-id="${x.id}" data-qty="${x.receivedQty}">加入獎池</button>
+            <input type="text" class="mini-text" maxlength="200" placeholder="婉拒的原因" id="dn-${x.id}">
+            <button class="small danger-btn" data-action="declineDonation" data-id="${x.id}" data-name="${x.itemName}">婉拒</button>`;
+    }
+    return '';
+}
+
+async function receiveDonation(el) {
+    const id = el.dataset.id;
+    const qty = Number(($id(`dq-${id}`) || {}).value);
+    const note = (($id(`dn-${id}`) || {}).value || '').trim();
+    if (!Number.isInteger(qty) || qty < 1) return notify('請填實收數量（1 以上的整數）', false);
+    if (!confirm(`確認已經收到「${el.dataset.name}」${qty} 份？\n會通知家長學校已收到。`)) return null;
+    el.disabled = true;
+    const d = await adminCall('PATCH', `/admin/donations/${encodeURIComponent(id)}`, { action: 'receive', receivedQty: qty, note });
+    if (d) await loadAdminDonations(); else el.disabled = false;
+    return null;
+}
+
+async function stockDonation(el) {
+    const id = el.dataset.id;
+    const name = (($id(`dp-${id}`) || {}).value || '').trim();
+    const tier = ($id(`dt-${id}`) || {}).value;
+    const weight = Number(($id(`dw-${id}`) || {}).value);
+    if (!name) return notify('請填獎品名稱', false);
+    if (!Number.isInteger(weight) || weight < 1) return notify('權重請填 1 以上的整數', false);
+    if (!confirm(`把「${name}」× ${el.dataset.qty} 加入抽獎獎池？\n學生馬上就抽得到，也會通知家長。`)) return null;
+    el.disabled = true;
+    const d = await adminCall('PATCH', `/admin/donations/${encodeURIComponent(id)}`, { action: 'stock', name, tier, weight });
+    if (d) await Promise.all([loadAdminDonations(), typeof loadLotteryPool === 'function' ? loadLotteryPool() : null]);
+    else el.disabled = false;
+    return null;
+}
+
+async function declineDonation(el) {
+    const note = (($id(`dn-${el.dataset.id}`) || {}).value || '').trim();
+    if (!note) return notify('婉拒要在旁邊的欄位寫原因，家長會看到', false);
+    if (!confirm(`婉拒「${el.dataset.name}」？\n原因：${note}\n會通知家長。`)) return null;
+    el.disabled = true;
+    const d = await adminCall('PATCH', `/admin/donations/${encodeURIComponent(el.dataset.id)}`, { action: 'decline', note });
+    if (d) await loadAdminDonations(); else el.disabled = false;
+}
+
+// ── 報表：Excel 匯出 ─────────────────────────────────────────────
+
+function initExportDates() {
+    const t = todayStr();
+    const sup = $id('exportSupplyDate');
+    if (sup && !sup.value) sup.value = t;
+    const until = $id('exportPrefUntil');
+    if (until && !until.value) until.value = t;
+    const since = $id('exportPrefSince');
+    if (since && !since.value) {
+        const d = new Date();
+        d.setDate(d.getDate() - 89);
+        since.value = d.toLocaleDateString('sv');
+    }
+}
+
+/** 下載後端產生的檔案：帶著登入憑證 fetch，再交給瀏覽器存檔。 */
+async function downloadExport(path, resultId, fallbackName) {
+    const result = $id(resultId);
+    const say = (ok, text) => { if (result) { result.className = 'verify-result ' + (ok ? 'ok' : 'error'); result.textContent = text; } };
+    say(true, '產生中…');
+    try {
+        const res = await fetchWithTimeout(`${API_BASE_URL}${path}`, { headers: { Authorization: `Bearer ${getValidIdToken()}` } }, 120000);
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            say(false, '⚠️ ' + (data.message || `匯出失敗（${res.status}）`));
+            return;
+        }
+        const blob = await res.blob();
+        const cd = res.headers.get('Content-Disposition') || '';
+        const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+        const name = m ? decodeURIComponent(m[1]) : fallbackName;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        say(true, `✅ 已下載：${name}`);
+    } catch (error) {
+        say(false, '匯出失敗：' + (error.message || '請稍後再試'));
+    }
+}
+
+function exportSupply() {
+    const date = ($id('exportSupplyDate') || {}).value || todayStr();
+    return downloadExport(`/admin/export/supply?date=${encodeURIComponent(date)}`, 'exportSupplyResult', `團膳建議供應量_${date}.xlsx`);
+}
+
+function exportPreferences() {
+    const since = ($id('exportPrefSince') || {}).value || '';
+    const until = ($id('exportPrefUntil') || {}).value || '';
+    return downloadExport(`/admin/export/preferences?since=${encodeURIComponent(since)}&until=${encodeURIComponent(until)}`,
+        'exportPrefResult', `菜色喜好統計_${since}_${until}.xlsx`);
+}
+
 // ── 公告：發布範圍從全系統到個人，可選含不含家長 ───────────────────
 
 async function loadAdminNotices() {
@@ -1391,6 +1523,12 @@ Object.assign(ACTION_HANDLERS, {
     loadAdminRewards: (el) => loadAdminRewards(el),
     fulfillReward: (el) => fulfillReward(el),
     cancelReward: (el) => cancelReward(el),
+    loadAdminDonations: (el) => loadAdminDonations(el),
+    receiveDonation: (el) => receiveDonation(el),
+    stockDonation: (el) => stockDonation(el),
+    declineDonation: (el) => declineDonation(el),
+    exportSupply: () => exportSupply(),
+    exportPreferences: () => exportPreferences(),
     syncNoticeScope: () => syncNoticeScope(),
     publishNotice: () => publishNotice(),
     loadAdminReports: () => loadAdminReports(),
@@ -1417,11 +1555,9 @@ Object.assign(ACTION_HANDLERS, {
     clearClassLeader: () => clearClassLeader(),
     addStudentToClass: () => addStudentToClass(),
     quickPlate: (el) => quickPlate(el),
-    adminStartWeigh: () => adminStartWeigh(),
-    adminWeighScale: (el) => adminWeighScale(el),
-    adminWeighManual: (el) => adminWeighManual(el),
-    adminWeighEmptied: (el) => adminWeighEmptied(el),
-    adminFinalizeWeigh: () => adminFinalizeWeigh(),
+    adminWeighScale: () => adminWeighScale(),
+    adminWeighManual: () => adminWeighManual(),
+    adminWeighEmptied: () => adminWeighEmptied(),
     adminResetWeigh: () => adminResetWeigh(),
     searchUsers: () => searchUsers(),
     userPage: (el) => userPage(el),

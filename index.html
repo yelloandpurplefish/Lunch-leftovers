@@ -57,18 +57,23 @@
             <div class="auth-form" id="loginForm">
                 <div class="form-group">
                     <label for="loginEmail">帳號：</label>
-                    <input type="text" id="loginEmail" placeholder="學生填學號，家長填註冊用的 Email"
+                    <input type="text" id="loginEmail" placeholder="學生：班級＋座號 5 碼，例如 30215"
                            autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="128">
                 </div>
                 <div class="form-group">
                     <label for="loginPassword">密碼：</label>
                     <div class="pw-wrap">
-                        <input type="password" id="loginPassword" placeholder="請輸入密碼"
+                        <input type="password" id="loginPassword" placeholder="西元生日 8 碼，例如 20140305"
                                autocomplete="current-password" maxlength="64">
                         <button type="button" class="pw-toggle" data-action="togglePassword"
                                 data-target="loginPassword" id="loginPasswordToggle" aria-label="顯示密碼">👁</button>
                     </div>
                 </div>
+                <p class="field-hint login-example">
+                    學生帳號是<strong>班級＋座號，共 5 碼</strong>（302 班 15 號 → <code>30215</code>）；
+                    密碼是<strong>西元出生年月日，共 8 碼</strong>（2014 年 3 月 5 日生 → <code>20140305</code>）。
+                    家長用註冊時的 Email 登入。
+                </p>
                 <button data-action="handleLogin" class="auth-btn">登入</button>
                 <p id="loginError" class="error-message"></p>
                 <p class="field-hint">學生的帳號密碼由學校發放。忘記密碼請找老師，由學校重設。</p>
@@ -107,16 +112,16 @@
                 </div>
 
                 <div id="parentRegisterFields" class="parent-register-fields">
-                    <p class="field-hint">孩子的學號與密碼（學校發的那組），用來確認你是這位學生的家長。</p>
+                    <p class="field-hint">孩子的帳號（班級＋座號 5 碼）與密碼（西元生日 8 碼），用來確認你是這位學生的家長。</p>
                     <div class="form-group">
-                        <label for="parentStudentAccount">孩子的學號：</label>
-                        <input type="text" id="parentStudentAccount" placeholder="例如：11001"
+                        <label for="parentStudentAccount">孩子的帳號：</label>
+                        <input type="text" id="parentStudentAccount" placeholder="班級＋座號 5 碼，例如 30215"
                                autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64">
                     </div>
                     <div class="form-group">
                         <label for="parentStudentPassword">孩子的密碼：</label>
                         <div class="pw-wrap">
-                            <input type="password" id="parentStudentPassword" placeholder="孩子登入用的密碼" autocomplete="off" maxlength="64">
+                            <input type="password" id="parentStudentPassword" placeholder="孩子的西元生日 8 碼，例如 20140305" autocomplete="off" maxlength="64">
                             <button type="button" class="pw-toggle" data-action="togglePassword"
                                     data-target="parentStudentPassword" id="parentStudentPasswordToggle" aria-label="顯示密碼">👁</button>
                         </div>
@@ -139,6 +144,8 @@
     <button data-action="scrollToSection" data-arg="teacher" data-roles="teacher">📋<br>本班</button>
 
     <button data-action="scrollToSection" data-arg="ranking" data-also="classRanking" data-roles="student,teacher,admin">🏆<br>排行</button>
+
+    <button data-action="scrollToSection" data-arg="lottery" data-roles="student">🎡<br>抽獎</button>
 
     <button data-action="scrollToSection" data-arg="shop" data-roles="student">🎁<br>兌換</button>
 
@@ -227,23 +234,7 @@
 
 </section>
 
-<!-- 跨班支援：頂層區塊，不巢狀於 #home。
-     由 applyRoleView() 控制可見性、applyRoleOrder() 決定它排在哪裡
-     （午餐長會被排到「紀錄」正下方，因為記錄完最常接著要找別班補菜）。 -->
-<div class="task hidden" id="supportTaskCard">
-
-    <h2>🤝 今日各菜品剩餘量</h2>
-
-    <p class="field-hint">每道菜都會顯示其他班的狀況：本班快沒了就告訴你去哪一班拿，
-        本班還有而別班缺就提醒可以提供。資料來自各班午餐長的稱重紀錄。</p>
-
-    <div id="supportDishList">載入中...</div>
-
-    <p id="supportMeta" class="support-meta"></p>
-
-    <button data-action="loadSupportDishes">🔄 重新載入</button>
-
-</div>
+<!-- 以前這裡是「今日各菜品剩餘量（跨班支援）」。剩食改成所有菜色合併稱重後沒有各菜的資料，區塊拿掉了。 -->
 
 <section id="ranking" class="page ranking hidden">
 
@@ -331,7 +322,8 @@
 
     <h2>📊 剩餘量變化</h2>
 
-    <p class="field-hint">同年級各班的人均剩食克數（期間內每天的平均，只算按了「完成紀錄」的日子）。</p>
+    <p class="field-hint">同年級各班的人均剩食克數（期間內每天的平均，只算已經記錄的日子）。
+        虛線與「上學期」那一根是全校上學期的平均，目標是比它少。</p>
 
     <div class="trend-tabs">
         <button data-action="setStatRange" data-section="leftover" data-range="week" class="secondary-btn">近7天</button>
@@ -341,7 +333,7 @@
         </label>
     </div>
 
-    <!-- 今日剩餘量：跟著選到的班。人均比上一次少就綠、多就紅（只算已完成紀錄的班） -->
+    <!-- 今日剩餘量：跟著選到的班。跟昨日、上學期全校平均比（見 app.js 的 renderTodayCompare） -->
     <div id="trendToday" class="trend-today"></div>
 
     <div id="leftoverBars" class="sbar-chart">載入中...</div>
@@ -352,14 +344,17 @@
 
 <section id="carbon" class="page food-chart hidden">
 
-    <h2>🌱 減碳量</h2>
+    <h2>🌱 碳排量</h2>
 
-    <p class="field-hint">人均剩食克數 × 2.5 ＝ 二氧化碳當量（g CO₂e）。</p>
+    <p class="field-hint">剩食造成的碳排：人均剩食克數 × 2.5 ＝ 二氧化碳當量（g CO₂e）。
+        比上學期少剩多少，就少排多少——那就是我們的減碳量。</p>
 
     <div class="trend-tabs">
         <button data-action="setStatRange" data-section="carbon" data-range="week" class="secondary-btn">近7天</button>
         <button data-action="setStatRange" data-section="carbon" data-range="month" class="secondary-btn">近30天</button>
     </div>
+
+    <div id="carbonToday" class="trend-today"></div>
 
     <div id="carbonBars" class="sbar-chart">載入中...</div>
 
@@ -384,11 +379,39 @@
 
 </section>
 
+<!-- 抽獎：商城大多數時間關著，抽獎是學生用 ESG 幣的主要地方，自己一個區塊（app.js 的 loadLottery） -->
+<section id="lottery" class="page lottery hidden">
+
+    <div class="lottery-head">
+        <h2>🎡 惜食幸運輪盤</h2>
+        <p class="lottery-lede">好好吃完午餐、拍餐盤累積 ESG 幣，就能來轉一次。
+            輪盤上每一格的大小就是抽中的機率；標著 💝 的獎品是家長分享的物資。</p>
+    </div>
+
+    <div class="lottery-stage">
+        <div class="wheel-wrap">
+            <div class="wheel-pointer" aria-hidden="true"></div>
+            <div id="lotteryWheel" class="wheel"></div>
+            <button id="spinBtn" class="spin-center" data-action="spinLottery" disabled>轉！</button>
+            <div id="lotteryEffects" class="lottery-effects"></div>
+        </div>
+        <div class="lottery-side">
+            <div id="lotteryStatus" class="lottery-status">載入中...</div>
+            <div id="lotteryResult" class="lottery-result" aria-live="polite"></div>
+            <h3 class="prize-legend-title">獎池</h3>
+            <ul id="lotteryPrizeList" class="prize-legend"></ul>
+        </div>
+    </div>
+
+    <!-- 兌換與抽到的獎品：先是「待領取」，老師或管理員交給你之後變成「已發放」 -->
+    <div id="myRewards" class="my-rewards"></div>
+
+</section>
+
 <section id="shop" class="page shop hidden">
 
 <div class="shop-header">
         <h2>🎁 獎勵兌換商城</h2>
-        <button class="lottery-btn" data-action="openLottery">🎰 幸運抽獎</button>
     </div>
 
     <div id="shopClosed" class="shop-closed hidden"></div>
@@ -396,9 +419,6 @@
     <div id="shopList">
         <p>載入中...</p>
     </div>
-
-    <!-- 兌換與抽到的獎品：先是「待領取」，老師或管理員交給你之後變成「已發放」 -->
-    <div id="myRewards" class="my-rewards"></div>
 
 </section>
 
@@ -450,20 +470,14 @@
 <h2>👨‍🍳 午餐長專區</h2>
 <div class="reward" id="recordPanel">
 
-    <h2>⚖️ 全班剩食紀錄（依序稱重）</h2>
+    <h2>⚖️ 全班剩食紀錄</h2>
 
     <p class="field-hint">
-        一個班級一台秤。照下面的順序，<strong>一桶一桶放上去</strong>，
-        每放一桶按一次「讀取並記錄」——桶子的空重系統已經知道，不必歸零。
-        順序是主食桶 → 四個菜桶 → 湯桶，換桶次數最少。
-        這是全班的剩食紀錄，不發幣。
+        午餐後把全班吃不完的菜<strong>全部倒進廚餘桶</strong>，一班一天量一次。
+        要用秤還是手動輸入，由管理員在「設定」決定。這是全班的紀錄，不發幣。
     </p>
 
-    <div id="recordStatus">載入中...</div>
-
-    <button data-action="startRecord" id="startRecordBtn">開始今日紀錄</button>
-
-    <!-- 秤的即時狀態：放上去之後這裡要看得到重量在變 -->
+    <!-- 秤的即時狀態：秤模式才顯示，放上去之後這裡要看得到重量在變 -->
     <div id="scaleLive" class="scale-live hidden">
         <span class="scale-live-label">秤上現在</span>
         <span id="scaleLiveValue" class="scale-live-value">—</span>
@@ -471,10 +485,8 @@
         <span id="scaleLiveState" class="scale-live-state"></span>
     </div>
 
-    <!-- 依序稱重清單 -->
-    <div id="weighQueue"></div>
-
-    <div id="recordSummary"></div>
+    <!-- 記錄畫面：今天的菜、輸入方式、結果（app.js 的 renderWeighQueue） -->
+    <div id="weighQueue">載入中...</div>
 
 </div>
 
@@ -511,6 +523,7 @@
             <button data-action="adminTab" data-tab="sync" class="admin-tab">同步</button>
             <button data-action="adminTab" data-tab="health" class="admin-tab">資料檢查</button>
             <button data-action="adminTab" data-tab="rewards" class="admin-tab">獎勵</button>
+            <button data-action="adminTab" data-tab="exports" class="admin-tab">報表</button>
             <button data-action="adminTab" data-tab="notices" class="admin-tab">公告</button>
             <button data-action="adminTab" data-tab="reports" class="admin-tab">回報</button>
         </nav>
@@ -587,7 +600,7 @@
                 <h3>⚙️ 可調參數</h3>
                 <p class="field-hint">
                     學生拍餐盤後依剩餘量分四級發 ESG 幣：光盤 0–3%、剩一點 4–20%、剩不少 21–49%、剩一半以上 50% 以上。
-                    改了之後只影響之後的結果，已經發出的不會重算。
+                    改了之後只影響之後的結果，已經發出的不會重算。下面也有打菜份量、剩食紀錄方式與統計的比較基準。
                 </p>
                 <div id="coinRulesForm">載入中...</div>
                 <div class="rules-actions">
@@ -661,17 +674,17 @@
 
             <!-- 桶型皮重：全校共用。量測時要指定用哪一台秤。 -->
             <section class="admin-section tare-card">
-                <h3>⚖️ 桶型扣重（空桶重）</h3>
+                <h3>⚖️ 廚餘桶扣重（空桶重）</h3>
                 <p class="field-hint">
-                    一個班級一台秤，量測時一桶一桶輪流放上去。同款桶的空重一樣，
-                    所以皮重<strong>按桶型設定一次、全校共用</strong>，午餐長現場就不必歸零。
+                    剩食用物聯網秤記錄時，所有菜色倒進同一個廚餘桶再放上秤。各班用同款桶，
+                    所以空桶重<strong>設定一次、全校共用</strong>，午餐長現場就不必歸零。手動輸入模式用不到這個。
                 </p>
                 <div class="form-row">
                     <label for="tareDevice">用哪一台秤量</label>
                     <select id="tareDevice"></select>
                     <button data-action="loadBucketTare" class="secondary-btn">🔄 重新整理</button>
                 </div>
-                <p class="field-hint">把空桶放到那台秤上，再按對應桶型的「量測」；也可以直接填數字後按「儲存」。</p>
+                <p class="field-hint">把空的廚餘桶放到那台秤上，再按「量測」；也可以直接填數字後按「儲存」。</p>
                 <div id="tareRows"></div>
                 <p id="tareResult" class="verify-result"></p>
             </section>
@@ -762,6 +775,46 @@
                     <button data-action="loadAdminRewards" data-view="history" class="secondary-btn">處理紀錄</button>
                 </div>
                 <div id="adminRewardList">載入中...</div>
+            </section>
+
+            <!-- 家長分享的物資：確認收到（記實收數量）→ 加入抽獎獎池；不收就婉拒並寫原因 -->
+            <section class="admin-section">
+                <h3>💝 家長分享的物資</h3>
+                <p class="field-hint">家長登記後列在這裡。<strong>東西真的拿到手才按「確認收到」</strong>並填實收數量，
+                    再決定加入抽獎獎池（庫存＝實收數量）；不收就「婉拒」並寫原因。每一步都會通知家長。</p>
+                <div class="sync-actions">
+                    <button data-action="loadAdminDonations" data-view="pending" class="secondary-btn">待處理</button>
+                    <button data-action="loadAdminDonations" data-view="history" class="secondary-btn">處理紀錄</button>
+                </div>
+                <div id="adminDonationList">載入中...</div>
+            </section>
+        </div>
+
+        <!-- 報表：Excel 匯出 -->
+        <div class="admin-pane hidden" id="adminPane-exports">
+            <section class="admin-section">
+                <h3>🍱 團膳建議供應量（Excel）</h3>
+                <p class="field-hint">依每位學生的體位算出每班、全校每道菜要準備多少，給團膳業者叫餐參考。
+                    主食每人 180 公克，其他菜一匙 150 公克（兩個數字在「設定」可調）；兩道副菜依體位增減半匙，湯以碗數表示。</p>
+                <div class="form-row">
+                    <label for="exportSupplyDate">菜單日期</label>
+                    <input type="date" id="exportSupplyDate">
+                    <button data-action="exportSupply">⬇️ 下載 Excel</button>
+                </div>
+                <p id="exportSupplyResult" class="verify-result"></p>
+            </section>
+            <section class="admin-section">
+                <h3>📝 菜色喜好統計與建議（Excel）</h3>
+                <p class="field-hint">學生每日菜色問卷的統計：每道菜的喜歡率、不喜歡率、常見原因、供應那幾天的人均剩食，
+                    以及依規則給的建議（規則寫在檔案的「說明」工作表）。不含學生姓名。</p>
+                <div class="form-row">
+                    <label for="exportPrefSince">從</label>
+                    <input type="date" id="exportPrefSince">
+                    <label for="exportPrefUntil">到</label>
+                    <input type="date" id="exportPrefUntil">
+                    <button data-action="exportPreferences">⬇️ 下載 Excel</button>
+                </div>
+                <p id="exportPrefResult" class="verify-result"></p>
             </section>
         </div>
 
@@ -907,6 +960,36 @@
 
         <p id="parentSignInResult" class="verify-result"></p>
 
+        <!-- 分享物資：登記 → 學校確認收到 → 加入抽獎獎池（app.js 的 donation 區段） -->
+        <section class="donate-box" aria-labelledby="donateTitle">
+            <h3 id="donateTitle">💝 分享物資</h3>
+            <p class="donate-lede">鼓勵孩子惜福惜食、減少廚餘，為自己健康加分，也為地球盡一份心力。</p>
+            <p class="field-hint">
+                家裡有用不到的全新文具、環保餐具、小禮物，可以分享給學校當作抽獎的獎品。
+                先在這裡登記，學校收到後會通知你，再放進孩子們的抽獎輪盤。
+                食品、二手衣物、需要插電的東西學校不收。
+            </p>
+            <div id="donateForm" class="donate-form">
+                <label for="donateItem">物資名稱<span class="required">必填</span></label>
+                <input type="text" id="donateItem" maxlength="30" placeholder="例如：全新環保筷組">
+                <label for="donateQty">數量<span class="required">必填</span></label>
+                <input type="number" id="donateQty" min="1" max="1000" step="1" value="1">
+                <label for="donateDelivery">怎麼交給學校<span class="required">必填</span></label>
+                <select id="donateDelivery">
+                    <option value="child">請孩子帶到學校交給導師</option>
+                    <option value="office">家長送到學務處</option>
+                    <option value="other">其他（寫在說明裡）</option>
+                </select>
+                <label for="donateDesc">說明</label>
+                <textarea id="donateDesc" rows="2" maxlength="200" placeholder="例如：全新未拆封、哪一天送到"></textarea>
+                <button data-action="previewDonation" id="donatePreviewBtn">下一步：確認內容</button>
+            </div>
+            <!-- 送出前再看一次：跟獎品發放一樣，登記了學校就會照著準備 -->
+            <div id="donateConfirm" class="donate-confirm hidden"></div>
+            <p id="donateResult" class="verify-result"></p>
+            <div id="myDonations" class="my-donations"></div>
+        </section>
+
     </div>
 
 <!-- 全站大獎公告 -->
@@ -934,17 +1017,7 @@
     </aside>
 </div>
 
-<!-- 抽獎彈窗 -->
-<div id="lotteryModal" class="lottery-modal">
-    <div class="lottery-content">
-        <span class="close-btn" data-action="closeLottery">&times;</span>
-        <h2>🎰 幸運抽獎</h2>
-        <p>消耗 40 ESG 幣進行抽獎</p>
-        <div id="lotteryEffects" class="lottery-effects"></div>
-        <div id="lotteryResult" class="lottery-result"></div>
-        <button class="spin-btn" data-action="spinLottery">開始抽獎</button>
-    </div>
-</div>
+
 
 </div>
 

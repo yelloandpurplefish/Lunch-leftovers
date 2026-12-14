@@ -35,14 +35,14 @@ const getTodayMenu = async (req, res) => {
 
     const intake = await adviceFor(req);
 
-    // 每道菜建議打幾匙：一般份量換成匙數，再依體位的熱量差額增減（見 lib/serving.js）。
-    // 差額直接取自上面的建議熱量，所以熱量和匙數永遠一致；正常或沒有體位資料就是 0（照一般份量）
+    // 每道菜建議打多少：主食固定公克、其他幾匙，兩道副菜依體位增減半匙（見 lib/serving.js）。
+    // 沒有體位資料（老師、管理員、沒填身高體重的學生）就照一般份量
     const settings = await getSettings();
-    const kcalDelta = intake.category && intake.kcal != null && intake.normalKcal != null
-      ? intake.kcal - intake.normalKcal : 0;
+    const serving = settings.serving || {};
     const plan = servingPlan(menu.dishes || [], {
-      kcalDelta,
-      scoopG: settings.serving && settings.serving.scoopG,
+      category: intake.category || null,
+      scoopG: serving.scoopG,
+      stapleG: serving.stapleG,
     });
 
     return res.status(200).json({

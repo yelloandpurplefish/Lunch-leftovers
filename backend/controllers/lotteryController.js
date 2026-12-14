@@ -10,6 +10,7 @@ const { COL, COIN_HOLDER_ROLES } = require('../config/schema');
 const { applyInTx } = require('../lib/coins');
 const { maskName } = require('../lib/roster');
 const pool = require('../lib/lotteryPool');
+const { getLotteryState, lotteryClosedReason } = require('../lib/shop');
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 /** 前端每按一次產生的請求編號（冪等鍵）。 */
@@ -50,7 +51,7 @@ const spinLottery = async (req, res) => {
           const p = prevSnap.data();
           return {
             replay: true,
-            prize: { type: p.prizeType, name: p.prizeName },
+            prize: { id: p.prizeId || null, type: p.prizeType, name: p.prizeName },
             balanceAfter: Number(user.esgCoin || 0),
           };
         }
@@ -82,7 +83,7 @@ const spinLottery = async (req, res) => {
             createdAt: now,
           });
         }
-        return { replay: false, prize: { type: won.tier, name: won.name }, balanceAfter: Number(user.esgCoin || 0) + spent };
+        return { replay: false, prize: { id: won.id, type: won.tier, name: won.name }, balanceAfter: Number(user.esgCoin || 0) + spent };
       });
     } catch (err) {
       // 4xx 與「獎池空了」照實說；其他（交易衝突重試到上限等）整筆交易沒有成立，不會扣幣
@@ -97,6 +98,8 @@ const spinLottery = async (req, res) => {
       success: true,
       replay: result.replay,
       prize: {
+        // 輪盤停在哪一格：前端用這個 id 找到那個獎品的扇形
+        id: result.prize.id,
         type: result.prize.type,
         typeLabel: pool.TIERS[result.prize.type] || '',
         name: result.prize.name,
@@ -110,6 +113,40 @@ const spinLottery = async (req, res) => {
       success: false,
       message: '抽獎失敗'
     });
+  }
+};
+
+/**
+ * GET /api/lottery/pool — 輪盤上的獎品（所有登入的人都能看，學生才抽得到）。
+ * 只列現在抽得到的獎品：名稱、等級、中獎機率、剩幾個、是不是家長分享的。
+ * 權重與內部欄位不送出去；機率就是權重 ÷ 抽得到的獎品權重總和，跟真正抽獎用的同一套（lib/lotteryPool.js）。
+ */
+const getLotteryPool = async (req, res) => {
+  try {
+    const [prizes, state] = await Promise.all([pool.listPrizes(), getLotteryState()]);
+    const order = { grand: 0, rare: 1, small: 2 };
+    const list = prizes.filter((p) => p.available)
+      .sort((a, b) => (order[a.tier] ?? 9) - (order[b.tier] ?? 9) || String(a.name).localeCompare(String(b.name), 'zh-Hant'))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        tier: p.tier,
+        tierLabel: p.tierLabel,
+        chancePct: p.chancePct,
+        stock: p.stock === null || p.stock === undefined ? null : Number(p.stock),
+        donated: p.source === 'donation',
+      }));
+    const open = state.enabled && list.length > 0;
+    return res.status(200).json({
+      success: true,
+      enabled: open,
+      closedReason: open ? null : (!state.enabled ? lotteryClosedReason(state) : '獎池補貨中，暫停抽獎'),
+      cost: LOTTERY_COST,
+      prizes: list,
+    });
+  } catch (error) {
+    console.error('取得獎池失敗:', error);
+    return res.status(500).json({ success: false, message: '取得獎池失敗' });
   }
 };
 
@@ -182,4 +219,4 @@ const getLatestGrandPrize = async (req, res) => {
   }
 };
 
-module.exports = { spinLottery, getLotteryHistory, getLatestGrandPrize, LOTTERY_COST };
+module.exports = { spinLottery, getLotteryPool, getLotteryHistory, getLatestGrandPrize, LOTTERY_COST };

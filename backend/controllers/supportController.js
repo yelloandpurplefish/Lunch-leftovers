@@ -92,7 +92,9 @@ const getDishStatus = async (req, res) => {
       .get();
 
     const threshold = await emptyBucketG();
-    if (mineSnap.empty) {
+    // 合併稱重那一筆（slot = all）沒有 dishId，不是「某一道菜」，不列進各菜品
+    const perDish = mineSnap.docs.filter((d) => d.data().dishId);
+    if (!perDish.length) {
       return res.status(200).json({
         success: true,
         date,
@@ -100,11 +102,13 @@ const getDishStatus = async (req, res) => {
         threshold: { emptyBucketG: threshold },
         dishes: [],
         generatedAt: Date.now(),
-        message: '今天還沒有紀錄，午餐長完成辨識後才會顯示各菜品剩餘量',
+        message: mineSnap.empty
+          ? '今天還沒有紀錄'
+          : '剩食改成所有菜色合併稱重，沒有各菜品的剩餘量',
       });
     }
 
-    const mine = mineSnap.docs.map((d) => d.data());
+    const mine = perDish.map((d) => d.data());
     const schoolId = mine[0].schoolId || null;
     const byDish = await schoolDishesByDish(schoolId, date);
 

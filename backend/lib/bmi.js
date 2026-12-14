@@ -156,7 +156,7 @@ function intakeAdvice({ bmi, heightCm, weightKg, age, gender }, settings) {
   };
 }
 
-// 依體位的打菜量在 lib/serving.js：由這裡算出的熱量差額推出每道菜幾匙
+// 依體位的打菜量在 lib/serving.js：兩道副菜依這裡判定的體位增減半匙
 
 module.exports = {
   TABLE,

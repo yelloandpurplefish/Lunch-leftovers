@@ -90,13 +90,20 @@ const LIMITS = {
   'support.emptyBucketG': [0, 50000],
   // 一匙幾公克：小於 10 g 或大於 1 kg 都不是打菜用的匙
   'serving.scoopG': [10, 1000],
+  'serving.stapleG': [10, 1000],
+  'stats.lastTermAvgG': [0, 2000],
 };
 
 /** 只能是整數的參數：幣與人數沒有小數。 */
 const INTEGER = new Set([
   'plate.rewards.clean', 'plate.rewards.little', 'plate.rewards.half', 'plate.rewards.most',
-  'parent.signInReward', 'leaderboard.size', 'support.emptyBucketG', 'serving.scoopG',
+  'parent.signInReward', 'leaderboard.size', 'support.emptyBucketG', 'serving.scoopG', 'serving.stapleG',
 ]);
+
+/** 只能從幾個選項裡選一個的參數。 */
+const ENUMS = {
+  'record.inputMode': ['scale', 'manual'],
+};
 
 /**
  * 驗證面板送來的參數。
@@ -135,6 +142,19 @@ function validateTunables(input) {
     let node = out;
     keys.slice(0, -1).forEach((k) => { node[k] = node[k] || {}; node = node[k]; });
     node[keys[keys.length - 1]] = v;
+  }
+
+  for (const [path, options] of Object.entries(ENUMS)) {
+    const keys = path.split('.');
+    const raw = keys.reduce((o, k) => (isPlainObject(o) ? o[k] : undefined), input);
+    if (raw === undefined || raw === null || raw === '') continue;
+    if (!options.includes(raw)) {
+      errors.push(`${path} 需為 ${options.join(' / ')}（收到 ${String(raw).slice(0, 20)}）`);
+      continue;
+    }
+    let node = out;
+    keys.slice(0, -1).forEach((k) => { node[k] = node[k] || {}; node = node[k]; });
+    node[keys[keys.length - 1]] = raw;
   }
 
   return { values: out, errors };

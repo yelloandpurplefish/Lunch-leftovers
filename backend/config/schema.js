@@ -49,6 +49,12 @@ const COL = {
   notices: 'notices',
   /** 系統問題回報：使用者回報、管理員標記處理階段（歷程留在 history）。 */
   issueReports: 'issue_reports',
+
+  /**
+   * 家長分享的物資：家長登記 → 管理員確認收到 → 加入抽獎獎池（見 controllers/donationController.js）。
+   * 一筆一份登記；加入獎池後 lottery_prizes 那一筆記著 donationId。
+   */
+  donations: 'donations',
 };
 
 // ── 角色 ────────────────────────────────────────────────────────────
@@ -151,9 +157,30 @@ const TUNABLE_DEFAULTS = {
     emptyBucketG: 300,
   },
 
-  /** 今日菜單的建議打菜量：一匙幾公克（把每道菜的份量換成匙數；推導見 lib/serving.js）。 */
+  /**
+   * 今日菜單的建議打菜量（規則見 lib/serving.js 與下方 SERVING）：
+   *   主食每人 stapleG 公克；其他菜一匙 scoopG 公克，團膳建議供應量用這兩個數字換算總量。
+   */
   serving: {
     scoopG: 150,
+    stapleG: 180,
+  },
+
+  /**
+   * 全班剩食紀錄的輸入方式（所有菜色倒在一起，一班一天只量一次）：
+   *   scale  ＝ 物聯網秤：放上秤，按「讀取並記錄」，系統扣掉廚餘桶的皮重
+   *   manual ＝ 手動輸入：午餐長或導師直接填剩食公克數（不含桶子）
+   */
+  record: {
+    inputMode: 'scale',
+  },
+
+  /**
+   * 首頁剩食統計的比較基準：全校上學期的平均剩餘量（每人每餐，公克）。
+   * 每學期結束後由管理員更新；碳排的基準由它乘上 STATS.co2ePerGram 推得。
+   */
+  stats: {
+    lastTermAvgG: 110,
   },
 };
 
@@ -232,14 +259,14 @@ const BUCKET_LAYOUT = [
 ];
 
 /**
- * 桶型。**一個班級一台秤**，量測時一桶一桶輪流放上去，
- * 所以皮重按桶型登錄一次、全校共用（同款桶空重一樣）。
- * 這道菜裝在哪一種容器裡，只為了扣皮重。
+ * 桶型：量剩食時放上秤的容器，皮重按桶型登錄一次、全校共用（同款桶空重一樣）。
+ *
+ * 現在所有菜色倒進同一個廚餘桶、一班一天量一次（RECORD.COMBINED_SLOT），
+ * 所以只剩一種桶。以前逐道菜稱重用的主食桶／菜桶／湯桶已經不用，
+ * 舊場次裡記著的 bucketType 只是歷史紀錄，不會再拿來計算。
  */
 const BUCKET_TYPES = [
-  { id: 'staple', label: '主食桶', slots: ['staple'] },
-  { id: 'dish',   label: '菜桶',   slots: ['main', 'side1', 'side2', 'veg'] },
-  { id: 'soup',   label: '湯桶',   slots: ['soup'] },
+  { id: 'combined', label: '廚餘桶', slots: ['all'] },
 ];
 
 /** 菜色欄位 → 桶型。由 BUCKET_TYPES 推導，避免兩邊各寫一份而走樣。 */
@@ -263,31 +290,38 @@ const SLOT_CATEGORY = {
 };
 
 /**
- * 依體位增減打菜量的固定參數（依據與推導見 lib/serving.js 開頭）。
- * 一匙幾公克是學校會改的，放在管理員面板（TUNABLE_DEFAULTS.serving.scoopG）；
- * 這裡是營養學上的換算與分配，改之前請先和營養師確認。
+ * 每道菜的建議打菜量（使用者指定，2026-12-14）。
+ *   主食   每人 stapleG 公克（預設 180 g，管理員面板可調）
+ *   主菜   1 匙
+ *   副菜一、副菜二  各 1 匙，依體位增減 bmiStepScoop 匙：過重少半匙、過輕多半匙
+ *   蔬菜   1 匙
+ *   湯品   1 碗
+ * 只有兩道副菜會依體位增減，其他固定。一匙幾公克見 TUNABLE_DEFAULTS.serving.scoopG。
+ * 建議攝取熱量（lib/bmi.js 的 ±50 大卡）是另一個顯示，兩者分開。
  */
 const SERVING = {
-  /** 匙數算到 1/8 匙（打菜時估得出來的最小單位）。 */
-  stepsPerScoop: 8,
-  /**
-   * 熟食每公克的熱量（大卡／克），把「多／少幾大卡」換成「多／少幾公克」。
-   *   主食 1.75：食物代換表 全穀雜糧類 1 份 70 大卡＝米飯 1/4 碗 40 公克
-   *   主菜 2.0 ：豆魚蛋肉類（中脂）1 份 75 大卡＝可食肉約 30–35 公克（約 2.1–2.5 大卡／克），
-   *             主菜另含醬汁、配料與骨頭，取 2.0（估計值）
-   */
-  kcalPerG: { 主食: 1.75, 主菜: 2.0 },
-  /**
-   * 增減的熱量由哪幾類菜負擔（比例）。沒列到的菜照一般份量。
-   *   less（過重）：只減主食——國健署建議過重兒童多吃蔬菜、瘦肉等低熱量高營養密度的食物，
-   *                 「飯跟蔬菜一樣多、豆魚蛋肉一掌心」；成長中的蛋白質與蔬菜不減
-   *   more（過輕）：主食 6 成、主菜 4 成——比照教育部午餐營養基準由國小高年級到國中、
-   *                 熱量往上加時的配法（全穀雜糧 +0.75 份、豆魚蛋肉 +0.5 份，約 58%：42%）
-   */
-  shares: {
-    less: { 主食: 1 },
-    more: { 主食: 0.6, 主菜: 0.4 },
+  /** 每個菜單欄位怎麼打：grams＝固定公克（主食）、scoops＝幾匙、bowls＝幾碗。 */
+  bySlot: {
+    staple: { unit: 'grams' },
+    main: { unit: 'scoops', base: 1 },
+    side1: { unit: 'scoops', base: 1, bmi: true },
+    side2: { unit: 'scoops', base: 1, bmi: true },
+    veg: { unit: 'scoops', base: 1 },
+    soup: { unit: 'bowls', base: 1 },
   },
+  /** 副菜依體位增減幾匙。 */
+  bmiStepScoop: 0.5,
+};
+
+/**
+ * 全班剩食紀錄：所有菜色倒在同一個廚餘桶，一班一天量一次。
+ * 那一筆寫進 dish_leftovers 時 slot 是 COMBINED_SLOT，跟以前逐道菜的紀錄放在同一個集合，
+ * 人均剩食、曲線這些「依班級、日期加總」的統計不必改。
+ */
+const RECORD = {
+  COMBINED_SLOT: 'all',
+  COMBINED_LABEL: '全部菜色（合併稱重）',
+  INPUT_MODES: { scale: '物聯網秤', manual: '手動輸入' },
 };
 
 // ── 決定性 doc id（天然防重複）──────────────────────────────────────
@@ -338,5 +372,6 @@ module.exports = {
   SLOT_LABEL,
   SLOT_CATEGORY,
   SERVING,
+  RECORD,
   ids,
 };

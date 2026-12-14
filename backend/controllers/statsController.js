@@ -34,6 +34,7 @@ const { COL, ids, COIN_HOLDER_ROLES, ROLES, STATS } = require('../config/schema'
 const { daysAgo, rangeYmd, isYmd, today } = require('../lib/dates');
 const { targetClassId } = require('../middleware/auth');
 const { classLabel, canonicalClassName, boundStudentOf } = require('../lib/roster');
+const { getSettings } = require('../lib/settings');
 
 const bad = (res, status, message) => res.status(status).json({ success: false, message });
 const round = (v, d = 1) => Math.round(Number(v) * Math.pow(10, d)) / Math.pow(10, d);
@@ -407,11 +408,17 @@ const getGradeStats = async (req, res) => {
 
     const classes = all.filter((c) => grade && String(c.grade) === grade);
     const classIds = classes.map((c) => c.id);
-    const [sessions, leftovers, clean] = await Promise.all([
+    const [sessions, leftovers, clean, settings] = await Promise.all([
       loadGradeSessions(classIds, dates),
       loadGradeLeftovers(classIds, since),
       cleanCounts(since, schoolId),
+      getSettings(),
     ]);
+    // 比較基準：全校上學期的平均剩餘量（管理員面板可調，預設 110 g）與它換算的碳排
+    const lastTerm = Number(settings.stats && settings.stats.lastTermAvgG);
+    const benchmark = Number.isFinite(lastTerm) && lastTerm > 0
+      ? { label: '全校上學期平均', leftoverG: round(lastTerm, 1), carbonG: co2(lastTerm) }
+      : null;
 
     const rows = classes.map((c) => {
       // 人均只算按下「完成紀錄」的那天：量到一半的數字會一路往上加
@@ -479,6 +486,7 @@ const getGradeStats = async (req, res) => {
       gradeLabel: grade ? `${grade} 年級` : null,
       grades: isAdmin ? grades : undefined,
       co2ePerGram: STATS.co2ePerGram,
+      benchmark,
       myClassId: rows.some((r) => r.mine) ? mine.id : null,
       classes: rows,
       average,

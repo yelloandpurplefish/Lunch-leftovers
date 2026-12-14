@@ -172,7 +172,7 @@ async function refreshLive() {
       const role = currentUser.role;
       const tasks = [loadNoticeBadge()];
       if (role === 'student') tasks.push(loadPlateToday());
-      if (viewTags(currentUser).includes('lunch_leader')) tasks.push(loadRecordToday());
+      if (viewTags(currentUser).includes('lunch_leader')) tasks.push(loadWeighQueue());
       if (role === 'teacher') tasks.push(loadClassPlates());
       if (role === 'parent') tasks.push(loadChildStatus(), loadPlateToday());
       if (role === 'admin' && typeof refreshAdminLive === 'function') tasks.push(refreshAdminLive());
@@ -238,12 +238,10 @@ function markRefreshed() {
 function logout(message) {
   stopLiveRefresh();
   stopScalePolling();
-  stopSupportPolling();
   if (typeof resetAdminState === 'function') resetAdminState();
   currentUser = null;
   idToken = null;
   esgCoin = 0;
-  recordSession = null;
   try {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
@@ -259,8 +257,9 @@ function logout(message) {
  */
 function clearUserContent() {
     const ids = ['plateResult', 'plateRecent', 'plateTiers', 'classPlateList', 'classPlateSummary',
-        'childStatus', 'weighQueue', 'recordStatus', 'recordSummary', 'supportDishList', 'supportMeta',
-        'heroBoardList', 'heroMine', 'classBoardList', 'classMine', 'trendToday', 'leftoverBars', 'leftoverLine',
+        'childStatus', 'weighQueue', 'lotteryStatus', 'lotteryResult', 'lotteryPrizeList', 'lotteryWheel',
+        'myDonations', 'donateResult', 'donateConfirm',
+        'heroBoardList', 'heroMine', 'classBoardList', 'classMine', 'trendToday', 'carbonToday', 'leftoverBars', 'leftoverLine',
         'carbonBars', 'carbonLine', 'cleanBars', 'cleanLine', 'plateCleanYday', 'shopList', 'menuToday', 'intakePanel',
         'surveyDisplay', 'parentSignInResult', 'techDeviceList', 'techHealth', 'lastRefreshed'];
     ids.forEach((id) => {
@@ -283,8 +282,17 @@ function clearUserContent() {
     if (dot) dot.classList.add('hidden');
     const drawer = document.getElementById('noticeDrawer');
     if (drawer) drawer.classList.add('hidden');
-    const tt = document.getElementById('trendToday');
-    if (tt) tt.className = 'trend-today';
+    ['trendToday', 'carbonToday'].forEach((id) => { const el = document.getElementById(id); if (el) el.className = 'trend-today'; });
+    resetLotteryState();
+    weighState = null;
+    donationDraft = null;
+    ['donateItem', 'donateDesc'].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ''; });
+    const qty = document.getElementById('donateQty');
+    if (qty) qty.value = '1';
+    const form = document.getElementById('donateForm');
+    if (form) form.classList.remove('hidden');
+    const confirmBox = document.getElementById('donateConfirm');
+    if (confirmBox) confirmBox.classList.add('hidden');
     resetStats();
     ['loginPassword', 'registerPassword', 'registerConfirmPassword', 'parentStudentPassword',
         'parentComment', 'surveyReason'].forEach((id) => {
@@ -555,6 +563,7 @@ function showLoggedInState() {
 function updateUI() {
   const ec = document.getElementById('esgcoin');
   if (ec) ec.textContent = esgCoin;
+  renderLotteryStatus();
   const name = document.getElementById('userDisplayName');
   if (name && currentUser) name.textContent = currentUser.displayName || currentUser.email || '使用者';
 }
@@ -639,12 +648,12 @@ function renderTodayMenu(data) {
         return;
     }
 
-    // 每道菜建議打幾匙：後端由一般份量換成匙數，再依體位的熱量差額增減（見 backend/lib/serving.js）
+    // 每道菜建議打多少：主食公克、其他幾匙、湯一碗；兩道副菜依體位增減半匙（見 backend/lib/serving.js）
     const serving = (d) => {
         const s = d.serving;
         if (!s) return html`<span class="menu-serving none">—</span>`;
-        const cls = s.change > 0 ? 'more' : s.change < 0 ? 'less' : '';
-        return html`<span class="menu-serving ${cls}" title="${s.change ? `一般 ${s.standard} 匙，依體位${s.changeText}` : `一般份量 ${s.standard} 匙`}">${s.advised} 匙${s.change ? html`<small>一般 ${s.standard}</small>` : ''}</span>`;
+        const cls = s.change || '';
+        return html`<span class="menu-serving ${cls}" title="${s.change ? `一般 ${s.standardText}，${s.changeText}` : `一般份量 ${s.standardText}`}">${s.text}${s.change ? html`<small>一般 ${s.standardText}</small>` : ''}</span>`;
     };
     setHtml(box, html`<ul class="menu-list">${html.join((data.dishes || []).map((d) => html`
             <li>
@@ -654,24 +663,21 @@ function renderTodayMenu(data) {
             </li>`))}</ul>${servingHint(data)}${(data.note ? html`<p class="field-hint">${data.note}</p>` : '')}`);
 }
 
-/** 菜單下方的說明：這些匙數怎麼來的、這個人要多打或少打哪幾道。 */
+/** 菜單下方的說明：份量怎麼定的、這個人的副菜要多打還是少打。 */
 function servingHint(data) {
     const plan = data.serving || {};
     const intake = data.intake || {};
     const dishes = (data.dishes || []).filter((d) => d.serving);
     if (!dishes.length) return '';
-    const scoop = plan.scoopG ? html`一匙約 ${plan.scoopG} 公克` : '';
+    const rule = html`主食每人 ${plan.stapleG || 180} 公克；主菜、副菜、蔬菜各 1 匙（一匙約 ${plan.scoopG || 150} 公克）；湯 1 碗。`;
     const who = intake.forName ? html` ${intake.forName} 的` : '你的';
-    if (!intake.category || !plan.kcalDelta) {
-        const why = intake.category ? html`依${who}體位（${intake.category}），照一般份量打。` : '';
-        return html`<p class="field-hint menu-serving-hint">${why}建議匙數＝每人份量換成匙數（${scoop}）。</p>`;
-    }
-    const less = plan.kcalDelta < 0;
     const changed = dishes.filter((d) => d.serving.change);
-    const what = changed.length
-        ? html.join(changed.map((d) => html`<strong>${d.label}${d.serving.changeText}</strong>`), '、')
-        : html`差不到 1/8 匙，照一般份量即可`;
-    return html`<p class="field-hint menu-serving-hint">依${who}體位（${intake.category}），建議熱量${less ? '少' : '多'} ${Math.abs(plan.kcalDelta)} 大卡：${what}。${less ? '蔬菜、主菜照一般份量——長大需要的蔬菜和蛋白質不減。' : ''}（${scoop}）</p>`;
+    if (!intake.category) return html`<p class="field-hint menu-serving-hint">${rule}</p>`;
+    if (!changed.length) {
+        return html`<p class="field-hint menu-serving-hint">依${who}體位（${intake.category}），照一般份量打。${rule}</p>`;
+    }
+    const more = changed[0].serving.change === 'more';
+    return html`<p class="field-hint menu-serving-hint">依${who}體位（${intake.category}），<strong>${html.join(changed.map((d) => d.label), '、')}各${more ? '多' : '少'}打半匙</strong>，其他照一般份量。${rule}</p>`;
 }
 
 /** 體位 → 顏色語意。過輕與過重都是「要注意」，不分好壞。 */
@@ -1333,16 +1339,6 @@ function applyShopState(enabled, reason) {
     });
 }
 
-/** 抽獎有自己的開關：關閉時抽獎鈕停用並寫出原因（兌換照常）。 */
-let lotteryClosedText = null;
-function applyLotteryState(enabled, reason) {
-    lotteryClosedText = enabled === false ? (reason || '抽獎暫停中') : null;
-    document.querySelectorAll('[data-action="openLottery"], [data-action="spinLottery"]').forEach((b) => {
-        b.disabled = enabled === false;
-        b.title = enabled === false ? lotteryClosedText : '';
-    });
-}
-
 // ── 管理員：商城開關 ──────────────────────────────────────────
 async function loadShopState() {
     const toggle = document.getElementById('shopToggle');
@@ -1441,15 +1437,17 @@ async function saveShopState() {
 
 
 // ══════════════════════════════════════════════════════════════════
-//  依序稱重（午餐長）
+//  全班剩食紀錄（午餐長）：所有菜色倒進同一個廚餘桶，一天量一次
 // ══════════════════════════════════════════════════════════════════
 //
-//  一個班級一台秤，一桶一桶放上去。介面要做到三件事：
-//   1. 清楚指出「現在該放哪一桶」——不然六道菜很容易漏或重複
-//   2. 秤上的重量要即時看得到，放上去沒反應時人才知道是秤的問題
-//   3. 每一筆都要能看出是量測、手動輸入，還是宣告吃光
+//  記錄方式由管理員在「設定」切換（backend/controllers/recordController.js）：
+//   · 物聯網秤：廚餘桶放上這班的秤，畫面上看得到即時重量，按「讀取並記錄」
+//   · 手動輸入：直接填剩食公克數（不含桶子）
+//  兩種都可以按「全部吃光」記 0。記錄過還能「重新量一次」，會覆蓋原本那筆。
 
 let weighPollTimer = null;
+/** 最近一次 /record/weigh-queue 的回應；remeasure＝已經記錄過、使用者按了「重新量一次」。 */
+let weighState = null;
 
 async function loadWeighQueue() {
     const box = document.getElementById('weighQueue');
@@ -1457,105 +1455,114 @@ async function loadWeighQueue() {
     try {
         const data = await apiRequest('/record/weigh-queue', 'GET');
         if (!data.success) {
-            setHtml(box, html`<p class="field-hint">${data.message || '尚未開始今日紀錄'}</p>`);
+            setHtml(box, html`<p class="field-hint">${data.message || '無法載入今日紀錄'}</p>`);
             stopScalePolling();
             return;
         }
-        if (data.status === 'none') {
-            // 還沒開始：不輪詢秤，也不顯示即時讀數
-            setHtml(box, html`<p class="field-hint">${data.menuReady ? '按「開始今日紀錄」後，這裡會依序列出要量的菜。' : '今天沒有菜單（或不供餐），不需要稱重。'}</p>`);
-            stopScalePolling();
-            const live = document.getElementById('scaleLive');
-            if (live) live.classList.add('hidden');
-            return;
-        }
+        // 「重新量一次」按到一半被自動更新蓋掉的話，畫面會跳回結果；同一天、還有紀錄就保留
+        data.remeasure = Boolean(weighState && weighState.remeasure && weighState.date === data.date && data.recorded);
+        weighState = data;
         renderWeighQueue(data);
-        // 量完最後一道時「完成今日紀錄」按鈕要跟著出現，不必等重新整理
-        if (recordSession) {
-            recordSession.progress = data.progress;
-            recordSession.status = data.status;
-            renderRecordSummary();
-        }
-        // 已結算就不需要即時讀數了
-        if (data.status === 'done') stopScalePolling();
-        else startScalePolling();
+        syncScaleLive();
     } catch (error) {
-        setHtml(box, html`<p class="field-hint">稱重清單載入失敗：${error.message || ''}</p>`);
+        setHtml(box, html`<p class="field-hint">今日紀錄載入失敗：${error.message || ''}</p>`);
     }
+}
+
+/** 秤模式、而且正要量（還沒記錄，或按了重新量）才顯示即時讀數、才輪詢。 */
+function syncScaleLive() {
+    const d = weighState;
+    const live = document.getElementById('scaleLive');
+    const want = Boolean(d && d.mode === 'scale' && d.menuReady && !d.problem && (!d.recorded || d.remeasure));
+    if (live) live.classList.toggle('hidden', !want);
+    if (want) {
+        if (d.scale) showScaleReading(d.scale);
+        startScalePolling();
+    } else {
+        stopScalePolling();
+    }
+}
+
+const kgText = (g) => (g === null || g === undefined ? '—' : String(Math.round(Number(g) / 100) / 10));
+
+function dayBefore(date) {
+    const t = new Date(`${date}T00:00:00Z`);
+    t.setUTCDate(t.getUTCDate() - 1);
+    return t.toISOString().slice(0, 10);
+}
+
+/** 已記錄的結果，附上跟上一次（通常是昨天）比。 */
+function recordedCard(rec, prev, date) {
+    const per = rec.perCapitaG;
+    let cmp = '';
+    if (prev && prev.perCapitaG !== null && prev.perCapitaG !== undefined && per !== null) {
+        const diff = Math.round((per - prev.perCapitaG) * 10) / 10;
+        const when = prev.date === dayBefore(date) ? '昨天' : statMd(prev.date);
+        cmp = diff < 0 ? html`<span class="weigh-cmp good">比${when}少 ${-diff} g</span>`
+            : diff > 0 ? html`<span class="weigh-cmp bad">比${when}多 ${diff} g</span>`
+                : html`<span class="weigh-cmp">跟${when}一樣</span>`;
+    }
+    const how = rec.method === 'scale' && rec.scaleNetG !== null
+        ? `（秤上 ${Math.round(rec.scaleNetG)} g − 廚餘桶 ${rec.tareG} g）` : '';
+    return html`<div class="record-summary ${rec.method === 'emptied' ? 'clean' : ''}">
+            <p class="weigh-result">${rec.method === 'emptied' ? '今天全班全部吃光 🎉' : html`今天全班剩食 <strong>${rec.leftoverG}</strong> g`}</p>
+            <p>人均 <strong>${per === null ? '—' : per}</strong> g　${cmp}</p>
+            <p class="field-hint">${rec.methodLabel}${how}・${fmtTime(rec.weighedAt)}</p>
+        </div>`;
 }
 
 function renderWeighQueue(data) {
     const box = document.getElementById('weighQueue');
     if (!box) return;
-    const queue = data.queue || [];
-    const prog = data.progress || {};
-
-    if (!queue.length) {
-        setHtml(box, html`<p class="field-hint">今天的菜單還沒設定，無法稱重。</p>`);
+    if (!data.menuReady) {
+        setHtml(box, html`<p class="field-hint">${data.problem || '今天沒有菜單（或不供餐），不需要記錄。'}</p>`);
         return;
     }
-
-    // 皮重沒設好就先別讓人開始量——量了也算不出剩餘量
-    const blocked = (data.blocked || []).filter(Boolean);
-    const blockHtml = blocked.length ? html`<div class="weigh-block">⚠️ ${html.join(blocked, html`<br>`)}
-             <br><span class="field-hint">請管理員到「桶型扣重」設定後再量</span></div>` : '';
-
-    // 下一個要量的：第一個還沒量的
-    const nextSlot = (queue.find((q) => !q.weighed) || {}).slot || null;
-
-    const rows = html.join(queue.map((q) => {
-        const isNext = q.slot === nextSlot;
-        const cls = ['weigh-row'];
-        if (q.weighed) cls.push('done');
-        if (isNext) cls.push('next');
-        return html`
-        <div class="${cls.join(' ')}">
-            <div class="weigh-main">
-                <span class="weigh-bucket">${q.bucketLabel}</span>
-                <span class="weigh-dish">${q.slotLabel}　${q.dishName}</span>
-            </div>
-            <div class="weigh-value">
-                ${q.weighed ? html`<strong>${q.leftoverG}</strong> g` : html`<span class="weigh-pending">待量</span>`}
-                ${q.tareG != null ? html`<span class="weigh-tare">皮重 ${q.tareG} g</span>` : ''}
-            </div>
+    if (data.problem) {
+        setHtml(box, html`<div class="weigh-block">⚠️ ${data.problem}</div>`);
+        return;
+    }
+    const menu = html`<p class="weigh-menu">今天的菜：${html.join((data.dishes || []).map((d) => d.dishName), '、')}</p>
+        <p class="field-hint">供餐 ${data.servings} 份（約 ${kgText(data.suppliedG)} 公斤）　·　記錄方式：<strong>${data.modeLabel}</strong></p>`;
+    const rec = data.recorded;
+    if (rec && !data.remeasure) {
+        setHtml(box, html`${menu}${recordedCard(rec, data.previous, data.date)}
+            <div class="weigh-actions"><button class="secondary-btn" data-action="remeasureWeigh">重新量一次</button></div>`);
+        return;
+    }
+    let controls;
+    if (data.mode === 'scale') {
+        const tareOk = Boolean(data.tare && data.tare.ok);
+        controls = html`
+            <p class="weigh-step">把全班的廚餘倒進廚餘桶、放上秤，上面的重量穩定後按「讀取並記錄」。</p>
+            ${tareOk ? html`<p class="field-hint">廚餘桶的空桶重 ${data.tare.tareG} g，系統會自動扣掉。</p>`
+                : html`<div class="weigh-block">⚠️ 廚餘桶還沒設定空桶重，量不出剩多少。<br><span class="field-hint">請管理員到「設定 → 廚餘桶扣重」設定後再量</span></div>`}
             <div class="weigh-actions">
-                ${isNext && !blocked.length ? html`
-                    <button data-action="weighDish" data-slot="${q.slot}">
-                        ⚖️ 讀取並記錄
-                    </button>
-                    <button data-action="weighEmptied" data-slot="${q.slot}"
-                            class="secondary-btn">吃光了</button>` : ''}
-                ${q.weighed && !blocked.length ? html`
-                    <button data-action="weighDish" data-slot="${q.slot}"
-                            class="secondary-btn">重量一次</button>` : ''}
+                <button data-action="weighDish" ${tareOk ? '' : 'disabled'}>⚖️ 讀取並記錄</button>
+                <button class="secondary-btn" data-action="weighEmptied">全部吃光 🎉</button>
+            </div>`;
+    } else {
+        controls = html`
+            <label for="weighManual" class="weigh-step">全班剩食重量（公克，不含桶子）</label>
+            <div class="weigh-actions">
+                <input type="number" id="weighManual" min="0" step="1" inputmode="numeric" placeholder="例如 1200" data-enter="weighManual">
+                <button data-action="weighManual">記錄</button>
+                <button class="secondary-btn" data-action="weighEmptied">全部吃光 🎉</button>
             </div>
-        </div>`;
-    }));
-
-    const doneNote = data.status === 'done'
-        ? '　✅ 今天已完成紀錄'
-        : (prog.allDone ? '　✅ 都量完了，可以按下方「完成今日紀錄」' : '');
-    setHtml(box, html`
-        ${blockHtml}
-        <p class="weigh-progress">
-            進度 <strong>${prog.done || 0}</strong> / ${prog.total || 0}${doneNote}
-        </p>
-        <div class="weigh-list">${rows}</div>
-        <p class="field-hint">
-            「重量一次」會覆蓋原本那筆。秤故障時可以請管理員改用手動輸入。
-        </p>`);
+            <p class="field-hint">用一般磅秤量的話，記得扣掉桶子的重量。</p>`;
+    }
+    const again = rec ? html`<p class="field-hint">重新量會覆蓋原本的 ${rec.leftoverG} g。
+            <button class="link-btn" data-action="cancelRemeasure">不用了</button></p>` : '';
+    setHtml(box, html`${menu}${controls}${again}`);
 }
 
 // ── 讀數輪詢什麼時候該打 API ───────────────────────────────────
 //
-// 每次輪詢後端要讀 4–5 份文件（驗證、場次、秤、最新讀數），
-// 原本只要今天開始紀錄，頁面開著就整天每 2 秒打一次——結算後、切到背景都不停，
-// 一個頁面每小時約 8,000 次讀取。現在只在「有人正在看稱重區」時才打：
+// 每次輪詢後端要讀好幾份文件，只在「有人正在看記錄畫面、而且正要量」時才打：
 //   · 分頁在前景
-//   · 稱重區在畫面上（沒被角色檢視藏起來，也沒捲到別處）
+//   · 記錄區在畫面上（沒被角色檢視藏起來，也沒捲到別處）
 //   · 15 分鐘內有人操作過（點、按鍵、捲動）
-// 計時器照跑但不打 API，條件一恢復，下一拍（≤ 2 秒）就自動更新。
-// 已結算則完全停止。
+// 計時器照跑但不打 API，條件一恢復，下一拍（≤ 2 秒）就自動更新。記錄完就停。
 const SCALE_IDLE_MS = 15 * 60 * 1000;
 let lastInteractionAt = Date.now();
 let weighPanelOnScreen = true;
@@ -1584,12 +1591,23 @@ function scalePollPausedReason() {
     return null;
 }
 
-/** 秤的即時讀數。放上桶子後這裡要看得到數字在變，才知道秤是活的。 */
-async function pollScale() {
-    const box = document.getElementById('scaleLive');
+const SCALE_STATE_LABEL = {
+    ok: '穩定', unstable: '還在晃，等一下', no_load: '秤上沒有東西',
+    offline: '秤離線', overload: '超出量程', disabled: '這班還沒綁秤',
+};
+
+function showScaleReading(s) {
     const val = document.getElementById('scaleLiveValue');
     const st = document.getElementById('scaleLiveState');
-    if (!box || !val) return;
+    if (!val || !st) return;
+    val.textContent = s.netG !== null && s.netG !== undefined ? Math.round(s.netG) : '—';
+    st.textContent = (SCALE_STATE_LABEL[s.state] || s.state || '') + (s.note ? `（${s.note}）` : '');
+    st.className = 'scale-live-state ' + (s.state === 'ok' ? 'ok' : 'warn');
+}
+
+/** 秤的即時讀數。放上廚餘桶後這裡要看得到數字在變，才知道秤是活的。 */
+async function pollScale() {
+    const st = document.getElementById('scaleLiveState');
     const paused = scalePollPausedReason();
     if (paused) {
         if (paused === 'idle' && st) {
@@ -1600,24 +1618,8 @@ async function pollScale() {
     }
     try {
         const data = await apiRequest('/record/weigh-queue', 'GET');
-        if (!data.success) return;
-        if (data.status === 'done') {
-            stopScalePolling();
-            if (st) {
-                st.textContent = '今天已結算，不再更新讀數';
-                st.className = 'scale-live-state ok';
-            }
-            return;
-        }
-        const s = data.scale || {};
-        box.classList.remove('hidden');
-        val.textContent = s.netG != null ? Math.round(s.netG) : '—';
-        const label = {
-            ok: '穩定', unstable: '還在晃，等一下', no_load: '秤上沒有東西',
-            offline: '秤離線', overload: '超出量程', disabled: '未綁定秤',
-        }[s.state] || s.state || '';
-        st.textContent = label + (s.note ? `（${s.note}）` : '');
-        st.className = 'scale-live-state ' + (s.state === 'ok' ? 'ok' : 'warn');
+        if (!data.success || data.mode !== 'scale') return;
+        if (data.scale) showScaleReading(data.scale);
     } catch (error) {
         if (st) st.textContent = '讀不到秤的狀態';
     }
@@ -1637,41 +1639,56 @@ function stopScalePolling() {
     weighPollTimer = null;
 }
 
-async function weighDish(el) {
-    const slot = el && el.dataset ? el.dataset.slot : null;
-    if (!slot) return;
-    el.disabled = true;
-    const original = el.textContent;
-    el.textContent = '讀取中…';
+async function submitWeigh(body, el) {
+    if (el) el.disabled = true;
     try {
-        const data = await apiRequest('/record/weigh', 'POST', { slot });
+        const data = await apiRequest('/record/weigh', 'POST', body);
         if (!data.success) {
-            toast(data.message || '稱重失敗');
+            toast(data.message || '記錄失敗');
         } else {
             let msg = data.message;
             if ((data.warnings || []).length) msg += '\n\n⚠️ ' + data.warnings.join('\n');
             toast(msg);
+            if (weighState) weighState.remeasure = false;
         }
         await loadWeighQueue();
     } catch (error) {
-        toast('稱重失敗：' + (error.message || '請稍後再試'));
+        toast('記錄失敗：' + (error.message || '請稍後再試'));
     } finally {
-        el.disabled = false;
-        el.textContent = original;
+        if (el) el.disabled = false;
     }
 }
 
-async function weighEmptied(el) {
-    const slot = el && el.dataset ? el.dataset.slot : null;
-    if (!slot) return;
-    if (!confirm('確定這道菜全部吃完、完全沒有剩？會記為 0 g。')) return;
-    try {
-        const data = await apiRequest('/record/weigh', 'POST', { slot, emptied: true });
-        if (!data.success) toast(data.message || '記錄失敗');
-        await loadWeighQueue();
-    } catch (error) {
-        toast('記錄失敗：' + (error.message || '請稍後再試'));
-    }
+/** 秤模式：讀這班的秤，扣掉廚餘桶重。 */
+function weighDish(el) {
+    return submitWeigh({}, el);
+}
+
+/** 手動模式：填的就是剩食公克數。 */
+function weighManual(el) {
+    const input = document.getElementById('weighManual');
+    const v = input ? input.value.trim() : '';
+    if (v === '') { toast('請先填全班剩食重量（公克）'); return null; }
+    return submitWeigh({ leftoverG: Number(v) }, el && el.tagName === 'BUTTON' ? el : null);
+}
+
+function weighEmptied(el) {
+    if (!confirm('確定全班今天全部吃光、完全沒有剩？會記為 0 g。')) return null;
+    return submitWeigh({ emptied: true }, el);
+}
+
+function remeasureWeigh() {
+    if (!weighState) return;
+    weighState.remeasure = true;
+    renderWeighQueue(weighState);
+    syncScaleLive();
+}
+
+function cancelRemeasure() {
+    if (!weighState) return;
+    weighState.remeasure = false;
+    renderWeighQueue(weighState);
+    syncScaleLive();
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -1948,8 +1965,17 @@ const RULE_LABELS = {
     'intake.fallbackOverweightBmi': ['查無年齡性別時的過重界線', 'BMI'],
     'parent.signInReward': ['家長每日簽到，孩子得到', 'ESG'],
     'leaderboard.size': ['個人英雄榜顯示前幾名', '人'],
-    'support.emptyBucketG': ['空桶門檻：本班這桶低於、別班高於才顯示別班', 'g'],
-    'serving.scoopG': ['今日菜單：一匙幾公克（換算建議匙數）', 'g'],
+    'serving.stapleG': ['今日菜單：主食每人幾公克', 'g'],
+    'serving.scoopG': ['一匙幾公克（團膳建議量換算總量用）', 'g'],
+    'stats.lastTermAvgG': ['全校上學期平均剩餘量（每人，首頁比較的基準）', 'g'],
+};
+
+/** 從幾個選項裡選一個的參數。 */
+const RULE_CHOICES = {
+    'record.inputMode': ['全班剩食的記錄方式（物聯網秤：廚餘桶放上秤讀取；手動：直接填公克數）', {
+        scale: '物聯網秤',
+        manual: '手動輸入',
+    }],
 };
 
 function ruleInput(path, value, def) {
@@ -1970,25 +1996,36 @@ function renderCoinRules() {
     const v = coinRulesState.values;
     const d = coinRulesState.defaults;
 
+    // 取不到就退回預設值，否則面板會整塊炸掉
+    const at = (obj, path) => path.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), obj);
     const scalar = html.join(Object.keys(RULE_LABELS).map((path) => {
-        // 取不到就退回預設值，否則面板會整塊炸掉
-        const at = (obj) => path.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), obj);
-        const cur = at(v);
-        const def = at(d);
+        const cur = at(v, path);
+        const def = at(d, path);
         return ruleInput(path, cur === undefined ? def : cur, def);
     }));
+    const choices = html.join(Object.entries(RULE_CHOICES).map(([path, [label, options]]) => {
+        const def = at(d, path);
+        const cur = at(v, path) === undefined ? def : at(v, path);
+        return html`
+        <label class="rule-row ${cur !== def ? 'changed' : ''}">
+            <span class="rule-label">${label}</span>
+            <select data-rule="${path}" data-kind="choice">${html.join(Object.entries(options).map(([k, t]) => html`<option value="${k}" ${k === cur ? 'selected' : ''}>${t}</option>`))}</select>
+            <span class="rule-unit"></span>
+            <span class="rule-default">預設 ${options[def] || def}</span>
+        </label>`;
+    }));
 
-    setHtml(box, html`<div class="rule-group">${scalar}</div>`);
+    setHtml(box, html`<div class="rule-group">${scalar}${choices}</div>`);
 }
 
 /** 從表單讀回使用者填的值，組成後端要的巢狀結構。 */
 function collectCoinRules() {
     const values = {};
-    document.querySelectorAll('#coinRulesForm input[data-rule]').forEach((el) => {
+    document.querySelectorAll('#coinRulesForm [data-rule]').forEach((el) => {
         const keys = el.dataset.rule.split('.');
         let node = values;
         keys.slice(0, -1).forEach((k) => { node[k] = node[k] || {}; node = node[k]; });
-        node[keys[keys.length - 1]] = Number(el.value);
+        node[keys[keys.length - 1]] = el.dataset.kind === 'choice' ? el.value : Number(el.value);
     });
     return values;
 }
@@ -2011,7 +2048,7 @@ async function loadCoinRules() {
 
 async function saveCoinRules() {
     const result = document.getElementById('coinRulesResult');
-    if (!confirm('確定儲存？之後的餐盤結果與家長簽到就用新的額度（已發出的幣不會重算）。')) return;
+    if (!confirm('確定儲存？之後的餐盤結果、家長簽到、打菜份量與剩食記錄方式都用新的設定（已發出的幣不會重算）。')) return;
     try {
         const data = await apiRequest('/admin/coin-rules', 'PUT',
             { values: collectCoinRules() });
@@ -2089,7 +2126,6 @@ async function loadShopItems() {
         if (!data.success || !data.items || data.items.length === 0) {
             setHtml(container, html`<p>目前沒有可兌換的商品</p>`);
             applyShopState(data.shopEnabled, data.shopClosedReason);
-            applyLotteryState(data.lotteryEnabled, data.lotteryClosedReason);
             return;
         }
 
@@ -2110,7 +2146,6 @@ async function loadShopItems() {
         })));
 
         applyShopState(data.shopEnabled, data.shopClosedReason);
-        applyLotteryState(data.lotteryEnabled, data.lotteryClosedReason);
     } catch (error) {
         console.error('載入商城失敗:', error);
         const container = document.getElementById('shopList');
@@ -2305,16 +2340,30 @@ function skipIntro() {
     }
 }
 
-function openLottery(){
-    if (lotteryClosedText) { toast('🚧 ' + lotteryClosedText); return; }
-    document.getElementById("lotteryModal").style.display = "block";
-    document.getElementById("lotteryResult").textContent = '';
-    const effectsDiv = document.getElementById("lotteryEffects");
-    if (effectsDiv) effectsDiv.textContent = '';
+// ============================================================
+// 惜食幸運輪盤
+// ============================================================
+//
+// 輪盤上每一格是獎池裡一個抽得到的獎品，格子的角度＝中獎機率（伺服器算好的 chancePct），
+// 所以看起來大的格子真的比較容易中。
+// 抽中哪一個由伺服器決定（密碼學亂數，見 backend/lib/lotteryPool.js），輪盤只是把結果轉出來：
+// 拿到中獎獎品的 id 之後，算出要轉幾度才會讓上面的指針停在那一格裡。
+
+const WHEEL_COLORS = {
+    grand: ['#f6b400'],
+    rare: ['#8e63ce', '#b39ddb'],
+    small: ['#43a047', '#81c784', '#26a69a', '#7cc7bd', '#66bb6a', '#a5d6a7'],
+};
+const TIER_ICON = { grand: '🏆', rare: '💎', small: '🎁' };
+const lotteryState = { prizes: [], drawn: [], cost: 40, enabled: false, reason: null, rotation: 0, spinning: false, loaded: false };
+let lotteryFxTimer = null;
+
+function resetLotteryState() {
+    Object.assign(lotteryState, { prizes: [], drawn: [], enabled: false, reason: null, rotation: 0, spinning: false, loaded: false });
+    clearLotteryEffects();
 }
 
 /** 抽獎特效：清掉畫面上的特效並取消還沒到的清除計時。 */
-let lotteryFxTimer = null;
 function clearLotteryEffects() {
     clearTimeout(lotteryFxTimer);
     lotteryFxTimer = null;
@@ -2322,69 +2371,224 @@ function clearLotteryEffects() {
     if (fx) fx.textContent = '';
 }
 
-function closeLottery(){
-    clearLotteryEffects();
-    document.getElementById("lotteryModal").style.display = "none";
-    const effectsDiv = document.getElementById("lotteryEffects");
-    if (effectsDiv) effectsDiv.textContent = '';
+/** 依機率切扇形：每個獎品的起訖角度（從正上方順時針，度）。 */
+function wheelSlices(prizes) {
+    const total = prizes.reduce((a, p) => a + Math.max(0, Number(p.chancePct) || 0), 0) || 1;
+    let at = 0;
+    return prizes.map((p) => {
+        const sweep = (Math.max(0, Number(p.chancePct) || 0) / total) * 360;
+        const sl = { prize: p, start: at, end: at + sweep };
+        at += sweep;
+        return sl;
+    });
 }
 
-let spinning = false;
-async function spinLottery(){
-    if (spinning) return;                    // 抽獎中不能再按（一次扣 40）
-    if(esgCoin < 40){
-        toast("❌ ESG 幣不足！需要 40 ESG 幣進行抽獎");
+/** 每個獎品一個顏色：大獎金色、稀有獎紫色、小獎綠色系輪流；輪盤和右邊清單用同一份。 */
+function wheelColors(prizes) {
+    const used = { grand: 0, rare: 0, small: 0 };
+    return prizes.map((p) => {
+        const tier = WHEEL_COLORS[p.tier] ? p.tier : 'small';
+        const list = WHEEL_COLORS[tier];
+        const c = list[used[tier] % list.length];
+        used[tier] += 1;
+        return c;
+    });
+}
+
+const shortName = (name) => (String(name).length > 6 ? String(name).slice(0, 5) + '…' : String(name));
+
+function wheelSvg(prizes) {
+    const C = 150;
+    const R = 146;
+    const f = (v) => Math.round(v * 100) / 100;
+    const at = (deg) => {
+        const a = ((deg - 90) * Math.PI) / 180;
+        return [f(C + R * Math.cos(a)), f(C + R * Math.sin(a))];
+    };
+    if (!prizes.length) {
+        return html`<svg viewBox="0 0 300 300" class="wheel-svg" aria-hidden="true">
+            <circle cx="150" cy="150" r="146" class="wheel-empty"></circle>
+            <text x="150" y="156" text-anchor="middle" class="wheel-empty-text">獎池補貨中</text></svg>`;
+    }
+    const colors = wheelColors(prizes);
+    const parts = wheelSlices(prizes).map((sl, i) => {
+        const sweep = sl.end - sl.start;
+        let shape;
+        if (sweep >= 359.99) {
+            shape = html`<circle cx="150" cy="150" r="146" fill="${colors[i]}"></circle>`;
+        } else {
+            const [x0, y0] = at(sl.start);
+            const [x1, y1] = at(sl.end);
+            shape = html`<path d="M150 150 L${x0} ${y0} A146 146 0 ${sweep > 180 ? 1 : 0} 1 ${x1} ${y1} Z" fill="${colors[i]}"></path>`;
+        }
+        // 夠大的格子才寫字（圖示；再大一點加上獎品名稱），沿著半徑朝外
+        const mid = f((sl.start + sl.end) / 2);
+        const icon = sweep >= 12 ? html`<text x="150" y="38" text-anchor="middle" class="wheel-icon">${sl.prize.donated ? '💝' : (TIER_ICON[sl.prize.tier] || '🎁')}</text>` : '';
+        const name = sweep >= 24 ? html`<text x="150" y="62" text-anchor="middle" class="wheel-label">${shortName(sl.prize.name)}</text>` : '';
+        return html`${shape}<g transform="rotate(${mid} 150 150)">${icon}${name}</g>`;
+    });
+    return html`<svg viewBox="0 0 300 300" class="wheel-svg" role="img" aria-label="${`抽獎輪盤，${prizes.length} 種獎品，格子越大越容易抽中`}">
+        ${html.join(parts)}<circle cx="150" cy="150" r="146" class="wheel-rim"></circle></svg>`;
+}
+
+/** 轉輪盤：用 CSSOM 設 transform（CSP 擋的是 HTML 裡的 style 屬性，不擋程式設定）。 */
+function setWheelRotation(deg, ms) {
+    const wheel = document.getElementById('lotteryWheel');
+    if (!wheel) return;
+    wheel.style.transitionDuration = ms ? `${ms}ms` : '0ms';
+    wheel.style.transform = `rotate(${deg}deg)`;
+    lotteryState.rotation = deg;
+}
+
+function drawWheel() {
+    const wheel = document.getElementById('lotteryWheel');
+    if (!wheel) return;
+    setWheelRotation(0, 0);
+    setHtml(wheel, wheelSvg(lotteryState.prizes));
+    lotteryState.drawn = lotteryState.prizes.slice();
+}
+
+const poolKey = (list) => list.map((p) => `${p.id}:${p.chancePct}`).join('|');
+
+/** 讀獎池。輪盤剛轉完時不重畫（keepWheel），等下一次要轉之前才換，免得停好的指針突然指到別格。 */
+async function loadLottery({ keepWheel = false } = {}) {
+    const status = document.getElementById('lotteryStatus');
+    if (!status || !currentUser || currentUser.role !== 'student') return;
+    try {
+        const d = await apiRequest('/lottery/pool', 'GET');
+        if (!d.success) {
+            setHtml(status, html`<p>${d.message || '獎池載入失敗'}</p>`);
+            return;
+        }
+        Object.assign(lotteryState, {
+            prizes: d.prizes || [], cost: Number(d.cost) || 40, enabled: Boolean(d.enabled), reason: d.closedReason || null, loaded: true,
+        });
+        const changed = poolKey(lotteryState.prizes) !== poolKey(lotteryState.drawn);
+        if (!lotteryState.spinning && !keepWheel && (changed || !document.querySelector('#lotteryWheel svg'))) drawWheel();
+        renderPrizeLegend();
+        renderLotteryStatus();
+    } catch (error) {
+        setHtml(status, html`<p>獎池載入失敗：${error.message || ''}</p>`);
+    }
+}
+
+function renderLotteryStatus() {
+    const box = document.getElementById('lotteryStatus');
+    const btn = document.getElementById('spinBtn');
+    const st = lotteryState;
+    if (!box || !st.loaded) return;
+    const coins = Number(esgCoin) || 0;
+    const short = Math.max(0, st.cost - coins);
+    let msg;
+    if (!st.enabled) msg = html`<p class="lottery-closed">🚧 ${st.reason || '抽獎暫停中'}</p>`;
+    else if (short > 0) msg = html`<p>每轉一次 <strong>${st.cost}</strong> ESG 幣，你還差 <strong>${short}</strong> 幣。吃完午餐拍餐盤就能累積。</p>`;
+    else msg = html`<p>每轉一次 <strong>${st.cost}</strong> ESG 幣，按輪盤中間的「轉！」。</p>`;
+    setHtml(box, html`<p class="lottery-balance">我的 ESG 幣 <strong>${coins}</strong></p>${msg}`);
+    if (btn) {
+        btn.disabled = st.spinning || !st.enabled || short > 0;
+        btn.textContent = st.spinning ? '…' : '轉！';
+        btn.title = !st.enabled ? (st.reason || '抽獎暫停中') : short > 0 ? `還差 ${short} 幣` : `花 ${st.cost} 幣轉一次`;
+    }
+}
+
+function renderPrizeLegend() {
+    const list = document.getElementById('lotteryPrizeList');
+    if (!list) return;
+    const prizes = lotteryState.prizes;
+    if (!prizes.length) {
+        setHtml(list, html`<li class="field-hint">獎池補貨中，管理員放好獎品就能抽。</li>`);
         return;
     }
-    spinning = true;
+    const colors = wheelColors(prizes);
+    setHtml(list, html.join(prizes.map((p, i) => html`
+        <li>
+            <span class="legend-swatch" data-swatch="${colors[i]}"></span>
+            <span class="legend-tier tier-${p.tier}">${p.tierLabel || ''}</span>
+            <span class="legend-name">${p.name}${p.donated ? html`<span class="legend-donated" title="家長分享的物資">💝 家長分享</span>` : ''}</span>
+            <span class="legend-chance">${p.chancePct}%</span>
+            <span class="legend-stock">${p.stock === null ? '不限量' : `剩 ${p.stock}`}</span>
+        </li>`)));
+    list.querySelectorAll('[data-swatch]').forEach((el) => { el.style.background = el.dataset.swatch; });
+}
 
-    const resultDiv = document.getElementById("lotteryResult");
-    const effectsDiv = document.getElementById("lotteryEffects");
-    setHtml(resultDiv, html`<div class='spinning'>🎰 抽獎中...</div>`);
+const reducedMotion = () => Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+function showLotteryResult(data) {
+    const resultDiv = document.getElementById('lotteryResult');
+    const effectsDiv = document.getElementById('lotteryEffects');
+    if (!resultDiv) return;
+    // 位置、顏色、動畫都寫在 style.css 的 class 裡：伺服器的 CSP 會擋掉 style="…" 屬性
+    const prizeType = ['grand', 'rare', 'small'].includes(data.prize.type) ? data.prize.type : 'small';
+    const typeLabel = data.prize.typeLabel || ({ grand: '大獎', rare: '稀有獎', small: '小獎' })[prizeType];
+    const congrats = prizeType === 'grand' ? '✨ 恭喜抽中大獎 ✨' : '🎉 恭喜中獎';
+    if (effectsDiv && !reducedMotion()) {
+        setHtml(effectsDiv, prizeType === 'grand' ? html`<div class="light-pillar"></div><div class="impact grand-hit"></div>` : prizeType === 'rare' ? html`<div class="meteor fly"></div><div class="impact rare-hit"></div>` : '');
+        // 特效只播一次：播完就整個清掉，不留在畫面上擋住輪盤
+        lotteryFxTimer = setTimeout(clearLotteryEffects, prizeType === 'grand' ? 4200 : 2600);
+    }
+    setHtml(resultDiv, html`
+        <div class="prize-result ${prizeType}">
+            <div class="lottery-congrats">${congrats}</div>
+            <div class="prize-name">${data.prize.name}</div>
+            <div class="prize-type">${typeLabel}</div>
+            <div class="prize-balance">ESG 餘額：${Number(data.remainingCoin) || 0}</div>
+            <p class="prize-claim">獎品請找老師或管理員領取，下面「我的獎品」看得到狀態。</p>
+        </div>`);
+    if (prizeType === 'grand') {
+        // 特效層 4.2 秒後會整個清掉，彩帶也一起收掉
+        createConfetti();
+        loadLotteryAnnouncement();
+    }
+}
+
+async function spinLottery() {
+    const st = lotteryState;
+    if (st.spinning) return;                 // 轉的時候不能再按（一次扣 40）
+    if (!st.enabled) { toast('🚧 ' + (st.reason || '抽獎暫停中')); return; }
+    if ((Number(esgCoin) || 0) < st.cost) { toast(`❌ ESG 幣不足，每轉一次要 ${st.cost} 幣`); return; }
+
+    // 上一次轉完之後獎池變了（庫存、機率），現在才換上新的輪盤
+    if (poolKey(st.prizes) !== poolKey(st.drawn)) {
+        drawWheel();
+        const wheel = document.getElementById('lotteryWheel');
+        if (wheel) void wheel.offsetWidth;   // 先套用「歸零」，下面的旋轉才會有動畫
+    }
+    st.spinning = true;
+    renderLotteryStatus();
+    const resultDiv = document.getElementById('lotteryResult');
+    if (resultDiv) resultDiv.textContent = '';
     clearLotteryEffects();
 
     try {
         const data = await apiRequest('/lottery/spin', 'POST', { requestId: requestIdFor('spin', 'spin') });
         pendingSpend.spin = null;            // 有回應就結案；下一次是新的一抽
-
         if (!data.success) {
+            st.spinning = false;
             await loadUserData();
+            await loadLottery();
             toast(data.message || '❌ 抽獎失敗');
-            resultDiv.textContent = '';
             return;
         }
-
-        // 位置、顏色、動畫都寫在 style.css 的 class 裡：伺服器的 CSP 會擋掉 style="…" 屬性，
-        // 以前寫在屬性裡的定位全部失效，「恭喜中獎」疊在獎品名稱上、流星卡在角落、光柱一直閃
-        const prizeType = ['grand', 'rare', 'small'].includes(data.prize.type) ? data.prize.type : 'small';
-        const typeLabel = data.prize.typeLabel || ({ grand: '大獎', rare: '稀有獎', small: '小獎' })[prizeType];
-        const congrats = prizeType === 'grand' ? '✨ 恭喜抽中大獎 ✨' : '🎉 恭喜中獎';
-        if (effectsDiv) {
-            setHtml(effectsDiv, prizeType === 'grand' ? html`<div class="light-pillar"></div><div class="impact grand-hit"></div>` : prizeType === 'rare' ? html`<div class="meteor fly"></div><div class="impact rare-hit"></div>` : '');
-            // 特效只播一次：播完就整個清掉，不留在畫面上擋住結果或按鈕
-            lotteryFxTimer = setTimeout(clearLotteryEffects, prizeType === 'grand' ? 4200 : 2600);
+        const hit = wheelSlices(st.drawn).find((sl) => sl.prize.id === data.prize.id);
+        if (hit) {
+            // 指針在正上方：停在這一格的中間 60% 之內，不會壓在分隔線上
+            const ms = reducedMotion() ? 500 : 4200;
+            const target = hit.start + (hit.end - hit.start) * (0.2 + 0.6 * Math.random());
+            const base = st.rotation - (st.rotation % 360);
+            setWheelRotation(base + 360 * (ms > 1000 ? 6 : 1) + (360 - target), ms);
+            await new Promise((resolve) => setTimeout(resolve, ms + 120));
         }
-        setHtml(resultDiv, html`
-            <div class="prize-result ${prizeType}">
-                <div class="lottery-congrats">${congrats}</div>
-                <div class="prize-name">${data.prize.name}</div>
-                <div class="prize-type">${typeLabel}</div>
-                <div class="prize-balance">ESG 餘額：${Number(data.remainingCoin) || 0}</div>
-                <p class="prize-claim">獎品請找老師或管理員領取，可以在「我的獎品」看狀態。</p>
-            </div>`);
-        if (prizeType === 'grand') loadLotteryAnnouncement();
-
-        // 同步 ESG 餘額（僅扣除抽獎成本，不返還獎品價值）
         esgCoin = data.remainingCoin;
+        st.spinning = false;
+        showLotteryResult(data);
         updateUI();
         loadMyRewards();
-
+        await loadLottery({ keepWheel: true });
     } catch (error) {
         console.error('抽獎失敗:', error);
-        toast('❌ 抽獎失敗，請稍後再試');
-        resultDiv.textContent = '';
-    } finally {
-        spinning = false;
+        st.spinning = false;
+        renderLotteryStatus();
+        toast('❌ 抽獎失敗，請稍後再試（沒有回應的那一次不會重複扣幣）');
     }
 }
 
@@ -2432,7 +2636,10 @@ function dismissAnnouncement() {
 window.addEventListener('resize', placeAnnouncement);
 
 // 大獎特效 - 彩帶效果
+/** 抽中大獎的彩帶：灑在輪盤上的特效層（以前灑在抽獎彈窗裡，彈窗已經拿掉）。 */
 function createConfetti(){
+    const layer = document.getElementById('lotteryEffects');
+    if (!layer || reducedMotion()) return;
     const colors = ['#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ff00ff', '#00ffff'];
     for(let i = 0; i < 50; i++){
         const confetti = document.createElement('div');
@@ -2441,7 +2648,7 @@ function createConfetti(){
         confetti.style.top = '-10px';
         confetti.style.backgroundColor = colors[Math.floor(Math.random() * colors.length)];
         confetti.style.animationDuration = (Math.random() * 2 + 2) + 's';
-        document.querySelector('.lottery-content').appendChild(confetti);
+        layer.appendChild(confetti);
 
         setTimeout(() => {
             confetti.remove();
@@ -2502,6 +2709,7 @@ function applyRoleView() {
         ['trend', ['student', 'teacher', 'admin']],
         ['carbon', ['student', 'teacher', 'admin']],
         ['cleanRate', ['student', 'teacher', 'admin']],
+        ['lottery', ['student']],
         ['shop', ['student']],
         ['survey', ['student']],
         ['leader', ['lunch_leader']],
@@ -2509,7 +2717,6 @@ function applyRoleView() {
         ['adminZone', ['admin']],
         ['parentZone', ['parent']],
         ['techZone', ['technician', 'admin']],
-        ['supportTaskCard', ['student', 'teacher', 'admin']]
     ];
     const signedIn = Boolean(currentUser);
     panels.forEach(([id, allowed]) => {
@@ -2527,7 +2734,6 @@ function applyRoleView() {
     }
 
     applyRoleOrder(tags.includes('lunch_leader') ? 'lunch_leader' : role);
-    if (!signedIn) stopSupportPolling();     // 登出後不該繼續打 API
     updateActiveNav();
 }
 
@@ -2547,16 +2753,16 @@ function applyRoleView() {
 // 的閱讀順序一起修正，純視覺的 order 做不到這件事。
 
 const ROLE_PANEL_ORDER = {
-    // 學生兼午餐長：紀錄 →（紀錄完最常接著找別班補菜）支援 → 其餘學生區塊
-    lunch_leader: ['leader', 'supportTaskCard', 'home', 'shop', 'ranking', 'classRanking', 'trend', 'carbon', 'cleanRate', 'survey'],
+    // 學生兼午餐長：紀錄 → 其餘學生區塊
+    lunch_leader: ['leader', 'home', 'lottery', 'trend', 'carbon', 'cleanRate', 'ranking', 'classRanking', 'survey', 'shop'],
     // 老師：先看本班今天的餐盤結果
-    teacher: ['teacher', 'home', 'supportTaskCard', 'ranking', 'classRanking', 'trend', 'carbon', 'cleanRate'],
-    // 學生：看自己的幣與午餐狀況，然後才是兌換
-    student: ['home', 'supportTaskCard', 'shop', 'ranking', 'classRanking', 'trend', 'carbon', 'cleanRate', 'survey'],
+    teacher: ['teacher', 'home', 'trend', 'carbon', 'cleanRate', 'ranking', 'classRanking'],
+    // 學生：看自己的幣與午餐狀況，然後是抽獎（商城大多數時間關著，排最後）
+    student: ['home', 'lottery', 'trend', 'carbon', 'cleanRate', 'ranking', 'classRanking', 'survey', 'shop'],
     // 家長：先簽到，再看今日菜單與孩子的今日午餐（只能看）
     parent: ['parentZone', 'home'],
     technician: ['techZone'],
-    admin: ['adminZone', 'techZone', 'home', 'supportTaskCard', 'ranking', 'classRanking', 'trend', 'carbon', 'cleanRate'],
+    admin: ['adminZone', 'techZone', 'home', 'trend', 'carbon', 'cleanRate', 'ranking', 'classRanking'],
 };
 
 /** 底部導覽也跟著同一套優先順序，避免畫面順序與導覽順序不一致。 */
@@ -2592,14 +2798,14 @@ async function loadRoleData() {
     const isLeader = viewTags(currentUser).includes('lunch_leader');
 
     // 各區塊互不相依，一起載入：原本一個等一個，登入後要好幾秒才全部出來
-    if (role === 'parent') return Promise.all([loadChildStatus(), loadPlateToday(), loadCleanYesterday()]);
+    if (role === 'parent') return Promise.all([loadChildStatus(), loadPlateToday(), loadCleanYesterday(), loadMyDonations()]);
     if (role === 'technician') return loadDevices();   // 技術員只管硬體，不載入學生相關資料
 
-    const tasks = [loadSupportDishes(), loadHeroBoard(), loadClassBoard(), loadStats()];
+    const tasks = [loadHeroBoard(), loadClassBoard(), loadStats()];
     if (role === 'admin') tasks.push(refreshAdminActive(), loadDevices());
     if (role === 'teacher') tasks.push(loadClassPlates());
-    if (isLeader) tasks.push(loadRecordToday().then(() => loadWeighQueue()));
-    if (role === 'student') tasks.push(loadPlateToday(), loadShopItems(), loadMyRank(), loadCleanYesterday(), loadMyRewards());
+    if (isLeader) tasks.push(loadWeighQueue());
+    if (role === 'student') tasks.push(loadPlateToday(), loadLottery(), loadShopItems(), loadMyRank(), loadCleanYesterday(), loadMyRewards());
     await Promise.all(tasks);
 }
 
@@ -2656,96 +2862,6 @@ async function loadClassPlates() {
             </table></div>`);
     } catch (error) {
         setHtml(list, html`<p class="field-hint">載入失敗，請稍後再試</p>`);
-    }
-}
-
-// ============================================================
-// 午餐長：全班剩食紀錄（開始 → 依序稱重 → 完成）
-// ============================================================
-//
-// 這是單純的紀錄：結算只彙總全班剩了多少，不發幣。
-// 稱重清單與即時讀數見上方的「依序稱重」。
-
-let recordSession = null;
-
-async function loadRecordToday() {
-    const statusBox = document.getElementById('recordStatus');
-    const startBtn = document.getElementById('startRecordBtn');
-    if (!statusBox) return;
-
-    try {
-        const data = await apiRequest('/record/today', 'GET');
-        if (!data.success) {
-            setHtml(statusBox, html`<p>${data.message || '無法載入今日紀錄'}</p>`);
-            if (startBtn) startBtn.classList.add('hidden');
-            return;
-        }
-        if (data.status === 'none') {
-            recordSession = null;
-            setHtml(statusBox, html`<p>${data.message || '今日尚未開始紀錄'}</p>`);
-            if (startBtn) startBtn.classList.toggle('hidden', !data.menuReady);
-            renderRecordSummary();
-            return;
-        }
-        recordSession = data.session;
-        if (startBtn) startBtn.classList.add('hidden');
-        setHtml(statusBox, html`<p>${recordSession.date}　供餐 ${recordSession.servings} 份　狀態：${recordSession.status === 'done' ? '已完成' : '進行中'}</p>`);
-        renderRecordSummary();
-    } catch (error) {
-        setHtml(statusBox, html`<p>無法載入今日紀錄</p>`);
-    }
-}
-
-async function startRecord() {
-    try {
-        const data = await apiRequest('/record/start', 'POST', {});
-        if (!data.success) {
-            toast(data.message || '無法開始紀錄');
-            return;
-        }
-        await loadRecordToday();
-        await loadWeighQueue();
-    } catch (error) {
-        toast('無法開始紀錄：' + (error.message || '請稍後再試'));
-    }
-}
-
-/** 量完就能結算；已結算的顯示當天全班剩多少。 */
-function renderRecordSummary() {
-    const box = document.getElementById('recordSummary');
-    if (!box) return;
-    const s = recordSession && recordSession.summary;
-    const p = (recordSession && recordSession.progress) || {};
-
-    if (!recordSession) { box.textContent = ''; return; }
-    if (recordSession.status === 'done' && s) {
-        setHtml(box, html`
-            <div class="record-summary">
-                <p>今日全班剩食 <strong>${Math.round(s.totalG)}</strong> g
-                   （人均 ${recordSession.wastePerCapitaG == null ? '—' : recordSession.wastePerCapitaG} g）
-                   耗損 <strong>${s.totalCost}</strong> 元　碳排 <strong>${s.totalCo2e}</strong> kgCO₂e</p>
-            </div>`);
-        return;
-    }
-    setHtml(box, p.total > 0 && p.done === p.total ? html`<button data-action="finalizeRecord" class="auth-btn">完成今日紀錄</button>` : html`<p class="field-hint">每道菜都量完才能完成今日紀錄。</p>`);
-}
-
-async function finalizeRecord() {
-    if (!confirm('確定完成今日紀錄？')) return;
-    try {
-        const data = await apiRequest('/record/finalize', 'POST', {});
-        if (!data.success) {
-            toast(data.message || '完成紀錄失敗');
-            return;
-        }
-        const s = data.summary || {};
-        toast(`${data.message}\n\n全班剩食 ${Math.round(s.totalG || 0)} g（${data.servings} 份，人均 ${data.wastePerCapitaG} g）`);
-        stopScalePolling();
-        await loadRecordToday();
-        await loadWeighQueue();
-        await loadSupportDishes();
-    } catch (error) {
-        toast('完成紀錄失敗：' + (error.message || '請稍後再試'));
     }
 }
 
@@ -2915,161 +3031,6 @@ function capturePlate(el) {
 }
 
 // ============================================================
-// 跨班支援：資料新鮮度與條件式輪詢
-// ============================================================
-//
-// 跨班資料的本質是「別班此刻還剩多少」，而別班是**陸續**記錄的——
-// 本班 12:10 記錄完時別班可能還沒開始。因此一次性載入必然會過期，
-// 使用者卻看不出手上這份是什麼時候的，容易誤判「大家都沒了」。
-//
-// 但也不該無條件輪詢：本班沒有任何一道菜缺貨時，別班剩多少與我無關，
-// 後端根本不會去查（見 supportController 的門檻設計）。
-// 所以只在**真的有缺貨**時才輪詢，並且分頁切走就停。
-
-const SUPPORT_POLL_MS = 30000;        // 午餐時段 30 秒一次，足夠即時又不擾民
-let supportPollTimer = null;
-let supportState = { hasShortage: false, awaitingHelp: 0, generatedAt: 0, loading: false };
-
-function startSupportPolling() {
-    if (supportPollTimer || document.hidden) return;
-    supportPollTimer = setInterval(() => {
-        if (document.hidden) return;      // 保險：分頁隱藏時不打 API
-        loadSupportDishes({ silent: true });
-    }, SUPPORT_POLL_MS);
-}
-
-function stopSupportPolling() {
-    if (!supportPollTimer) return;
-    clearInterval(supportPollTimer);
-    supportPollTimer = null;
-}
-
-/**
- * 決定要不要繼續輪詢。
- *
- * 兩種情況需要持續更新：
- *   · 本班有菜缺貨 → 在等別班記錄出現
- *   · 正在紀錄中   → 跨班資訊現在是紀錄畫面的一部分，別班隨時在變
- * 其餘情況不輪詢，避免沒人在看的時候一直打 API。
- */
-function isRecordingNow() {
-    return Boolean(recordSession) && recordSession.status !== 'done';
-}
-
-function syncSupportPolling() {
-    const needed = currentUser && (supportState.hasShortage || isRecordingNow());
-    if (needed) startSupportPolling();
-    else stopSupportPolling();
-}
-
-// 分頁切回來時立刻補一次：使用者離開這段期間別班可能已經記錄了，
-// 等下一次 30 秒週期才更新會讓他看到明顯過期的數字。
-document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-        stopSupportPolling();
-    } else if (supportState.hasShortage && currentUser) {
-        loadSupportDishes({ silent: true });
-        startSupportPolling();
-    }
-});
-
-/** 把「幾分鐘前」講成人話；資料新鮮度要一眼看得懂。 */
-function freshnessText(ts) {
-    if (!ts) return '';
-    const sec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-    if (sec < 45) return '剛剛更新';
-    if (sec < 3600) return `${Math.round(sec / 60)} 分鐘前更新`;
-    return `${Math.round(sec / 3600)} 小時前更新`;
-}
-
-// ============================================================
-// 跨班菜品剩餘量（本班某道菜不足時才顯示其他班）
-// ============================================================
-
-/**
- * 載入本班各菜品剩餘量（缺貨的會附上其他班狀況）。
- * @param {{silent?:boolean}} opts silent = 輪詢觸發，不要顯示「載入中」閃爍
- */
-async function loadSupportDishes(opts) {
-    const box = document.getElementById('supportDishList');
-    if (!box) return;
-    const silent = Boolean(opts && opts.silent === true);
-    if (supportState.loading) return;          // 避免輪詢與手動點擊疊在一起
-    supportState.loading = true;
-    if (!silent) box.setAttribute('aria-busy', 'true');
-    try {
-        const data = await apiRequest('/support/dishes', 'GET');
-        if (!data.success) {
-            setHtml(box, html`<p>${data.message || '載入失敗'}</p>`);
-            supportState.hasShortage = false;
-            syncSupportPolling();
-            return;
-        }
-
-        supportState.generatedAt = data.generatedAt || Date.now();
-        const summary = data.summary || {};
-        supportState.hasShortage = Number(summary.shortages || 0) > 0;
-        supportState.awaitingHelp = Number(summary.awaitingHelp || 0);
-
-        if (!data.dishes.length) {
-            setHtml(box, html`<p>${data.message || '今天還沒有紀錄'}</p>`);
-            renderSupportMeta();
-            syncSupportPolling();
-            return;
-        }
-
-        setHtml(box, html.join(data.dishes.map((d) => html`
-            <div class="dish-status ${d.shortage ? 'shortage' : ''}">
-                <div class="dish-status-head">
-                    <span>${d.dishName}</span>
-                    <span>剩 ${d.remainingPct}%（${d.leftoverG}g）</span>
-                </div>
-                <div class="dish-bar"><div class="dish-bar-fill" data-bar-width="${Math.min(100, d.remainingPct)}"></div></div>
-                ${renderCrossClass(d)}
-            </div>
-        `)));
-        applyBarSizes(box);
-        renderSupportMeta();
-        syncSupportPolling();
-    } catch (error) {
-        setHtml(box, html`<p>載入失敗</p>`);
-    } finally {
-        supportState.loading = false;
-        box.removeAttribute('aria-busy');
-    }
-}
-
-/**
- * 一道菜的跨班狀況。支援卡片與紀錄面板共用這一段。
- *
- * 只有一個「空桶門檻」（管理員面板「設定」可調），後端已經照它篩好：
- *   本班這桶還高於門檻          → 不顯示別班
- *   本班低於門檻 + 別班高於門檻 → 去哪一班拿
- *   本班低於門檻 + 別班都不夠   → 明說沒有，並告知會自動更新，免得一直重按
- */
-function renderCrossClass(d) {
-    if (!d.shortage) return '';
-    const others = d.otherClasses || [];
-    if (!others.length) {
-        return html`<p class="field-hint">本班這桶快空了，其他班目前也沒有剩夠多的——別班陸續記錄後會自動更新。</p>`;
-    }
-    return html`<p class="dish-help">🤝 去這些班拿：${html.join(others.map((o) => html`${classText(o)} ${o.leftoverG}g`), '、')}</p>`;
-}
-
-/** 在卡片上顯示資料截至時間與輪詢狀態。 */
-function renderSupportMeta() {
-    const meta = document.getElementById('supportMeta');
-    if (!meta) return;
-    const parts = [freshnessText(supportState.generatedAt)];
-    if (supportState.hasShortage) {
-        parts.push(supportState.awaitingHelp > 0
-            ? '正在等其他班記錄，每 30 秒自動更新'
-            : '每 30 秒自動更新');
-    }
-    meta.textContent = parts.filter(Boolean).join('　·　');
-}
-
-// ============================================================
 // 家長：簽到與孩子午餐狀況
 // ============================================================
 
@@ -3092,7 +3053,7 @@ async function loadChildStatus() {
             <p>今天：${state}</p>
             <p>孩子目前 ESG 幣 ${c.coins.ESG}</p>
             <p class="field-hint">近 ${s.days || 7} 天拍了 ${s.scannedDays || 0} 天，光盤 ${s.cleanDays || 0} 天</p>
-            ${data.classDishesToday.length ? html`<p class="field-hint">今天全班剩餘：${html.join(data.classDishesToday.map((d) => html`${d.dishName} ${d.remainingPct}%`), '、')}</p>` : ''}
+            ${classLeftoverLine(data.classDishesToday || [])}
         `);
         signInRewardNow = Number(data.signInReward) || 0;
         const btn = document.getElementById('parentSignInBtn');
@@ -3104,6 +3065,133 @@ async function loadChildStatus() {
         }
     } catch (error) {
         setHtml(box, html`<p>無法載入孩子資料</p>`);
+    }
+}
+
+/** 今天全班剩多少：現在是所有菜色合併稱重的一筆（slot = all）；以前的資料是各菜一筆。 */
+function classLeftoverLine(rows) {
+    if (!rows.length) return '';
+    const all = rows.find((d) => d.slot === 'all');
+    if (all) return html`<p class="field-hint">今天全班剩食 ${all.leftoverG} g（供應量的 ${all.remainingPct}%）</p>`;
+    return html`<p class="field-hint">今天全班剩餘：${html.join(rows.map((d) => html`${d.dishName} ${d.remainingPct}%`), '、')}</p>`;
+}
+
+// ============================================================
+// 家長：分享物資（登記 → 學校確認收到 → 加入抽獎獎池）
+// ============================================================
+//
+// 跟獎品發放一樣是正式的紀錄：送出前先看一次內容再確認；學校每處理一步都會通知家長，
+// 下面的清單看得到進度。學校確認收到之前可以撤回。
+
+const DELIVERY_TEXT = {
+    child: '請孩子帶到學校交給導師',
+    office: '家長送到學務處',
+    other: '其他（寫在說明裡）',
+};
+const DONATION_CHIP = { pending: 'pending', received: 'fulfilled', stocked: 'fulfilled', declined: 'cancelled', withdrawn: 'cancelled' };
+let donationDraft = null;
+
+function donateMessage(ok, text) {
+    const el = document.getElementById('donateResult');
+    if (!el) return;
+    el.className = 'verify-result ' + (ok ? 'ok' : 'error');
+    el.textContent = text;
+}
+
+function readDonationForm() {
+    const val = (id) => ((document.getElementById(id) || {}).value || '').trim();
+    const d = {
+        itemName: val('donateItem'),
+        quantity: Number(val('donateQty')),
+        delivery: val('donateDelivery') || 'child',
+        description: val('donateDesc'),
+    };
+    if (!d.itemName) return { error: '請填寫物資名稱' };
+    if (!Number.isInteger(d.quantity) || d.quantity < 1 || d.quantity > 1000) return { error: '數量請填 1–1000 的整數' };
+    if (d.delivery === 'other' && !d.description) return { error: '選「其他」時，請在說明寫怎麼交給學校' };
+    return d;
+}
+
+/** 第一步：檢查填的內容，列出來請家長再看一次。 */
+function previewDonation() {
+    const d = readDonationForm();
+    if (d.error) { donateMessage(false, '⚠️ ' + d.error); return; }
+    donationDraft = d;
+    donateMessage(true, '');
+    const box = document.getElementById('donateConfirm');
+    setHtml(box, html`
+        <p><strong>請確認要分享的物資：</strong></p>
+        <ul class="plain-list">
+            <li>物資：${d.itemName}</li>
+            <li>數量：${d.quantity}</li>
+            <li>交給學校：${DELIVERY_TEXT[d.delivery] || d.delivery}</li>
+            ${d.description ? html`<li>說明：${d.description}</li>` : ''}
+        </ul>
+        <p class="field-hint">送出後學校會照這份登記準備接收；學校確認收到之前，你都可以撤回。</p>
+        <div class="donate-actions">
+            <button data-action="submitDonation" id="donateSubmitBtn">確認送出</button>
+            <button class="secondary-btn" data-action="editDonation">回去修改</button>
+        </div>`);
+    box.classList.remove('hidden');
+    document.getElementById('donateForm').classList.add('hidden');
+}
+
+function editDonation() {
+    const box = document.getElementById('donateConfirm');
+    if (box) { box.classList.add('hidden'); box.textContent = ''; }
+    const form = document.getElementById('donateForm');
+    if (form) form.classList.remove('hidden');
+}
+
+/** 第二步：確認後才真的送出。 */
+async function submitDonation(el) {
+    if (!donationDraft) return;
+    if (el) el.disabled = true;
+    try {
+        const data = await apiRequest('/parent/donations', 'POST', donationDraft);
+        if (!data.success) { donateMessage(false, '⚠️ ' + (data.message || '登記失敗')); return; }
+        donateMessage(true, '✅ ' + data.message);
+        donationDraft = null;
+        ['donateItem', 'donateDesc'].forEach((id) => { const x = document.getElementById(id); if (x) x.value = ''; });
+        const qty = document.getElementById('donateQty');
+        if (qty) qty.value = '1';
+        editDonation();
+        await loadMyDonations();
+    } catch (error) {
+        donateMessage(false, '登記失敗：' + (error.message || '請稍後再試'));
+    } finally {
+        if (el) el.disabled = false;
+    }
+}
+
+async function loadMyDonations() {
+    const box = document.getElementById('myDonations');
+    if (!box || !currentUser || currentUser.role !== 'parent') return;
+    try {
+        const d = await apiRequest('/parent/donations', 'GET');
+        if (!d.success || !d.donations.length) { box.textContent = ''; return; }
+        setHtml(box, html`<h4>我分享的物資</h4><ul class="reward-list donation-list">${html.join(d.donations.map((x) => html`
+            <li>
+                <span class="status-chip st-${DONATION_CHIP[x.status] || 'pending'}">${x.statusLabel}</span>
+                <span class="reward-name">${x.itemName} × ${x.receivedQty === null ? x.quantity : x.receivedQty}</span>
+                <span class="field-hint">${fmtTime(x.createdAt)}・${x.deliveryLabel}${x.note ? `・${x.note}` : ''}</span>
+                ${x.status === 'pending' ? html`<button class="secondary-btn small" data-action="withdrawDonation" data-id="${x.id}" data-name="${x.itemName}">撤回</button>` : ''}
+            </li>`))}</ul>`);
+    } catch (error) {
+        box.textContent = '';
+    }
+}
+
+async function withdrawDonation(el) {
+    if (!confirm(`確定撤回「${el.dataset.name}」這筆登記？`)) return;
+    el.disabled = true;
+    try {
+        const data = await apiRequest(`/parent/donations/${encodeURIComponent(el.dataset.id)}/withdraw`, 'POST', {});
+        toast(data.success ? '已撤回這筆登記' : (data.message || '撤回失敗'));
+        await loadMyDonations();
+    } catch (error) {
+        toast('撤回失敗：' + (error.message || '請稍後再試'));
+        el.disabled = false;
     }
 }
 
@@ -3128,7 +3216,7 @@ function togglePassword(el) {
 
 const STAT_SECTIONS = {
     leftover: { bars: 'leftoverBars', line: 'leftoverLine', name: '人均剩食', unit: ' g', digits: 1 },
-    carbon: { bars: 'carbonBars', line: 'carbonLine', name: '人均減碳量', unit: ' g CO₂e', digits: 1 },
+    carbon: { bars: 'carbonBars', line: 'carbonLine', name: '人均碳排量', unit: ' g CO₂e', digits: 1 },
     clean: { bars: 'cleanBars', line: 'cleanLine', name: '光盤率', unit: '%', digits: 0, max: 100 },
 };
 const STAT_AVG = '__avg__';
@@ -3192,7 +3280,7 @@ async function renderStatSection(section) {
         st.data = null;
         setHtml(bars, html`<p>${data.message || '載入失敗'}</p>`);
         if (line) line.textContent = '';
-        if (section === 'leftover') renderTrendToday(null);
+        renderTodayCompare(section, null);
         return;
     }
     if (data.grades) fillStatGrades(data.grades, data.grade);
@@ -3201,7 +3289,7 @@ async function renderStatSection(section) {
     if (!data.classes.length) {
         setHtml(bars, html`<p>這個年級還沒有班級</p>`);
         if (line) line.textContent = '';
-        if (section === 'leftover') renderTrendToday(null);
+        renderTodayCompare(section, null);
         return;
     }
     // 預設選自己的班；換了年級、原本選的班不在這個年級就回到預設
@@ -3213,7 +3301,16 @@ async function renderStatSection(section) {
 function drawStatSection(section) {
     renderStatBars(section);
     renderStatLine(section);
-    if (section === 'leftover') renderSelectedToday();
+    renderSelectedToday(section);
+}
+
+/** 全校上學期平均（剩餘量或碳排量）；光盤率沒有基準。 */
+function statBenchmark(section, data) {
+    const b = data && data.benchmark;
+    if (!b) return null;
+    if (section === 'leftover') return b.leftoverG;
+    if (section === 'carbon') return b.carbonG;
+    return null;
 }
 
 /** 期間按鈕標出目前選的是哪一個。 */
@@ -3241,10 +3338,20 @@ function renderStatBars(section) {
     if (!box || !data) return;
     const cols = data.classes.map((c) => ({ id: c.classId, label: c.shortLabel, full: c.classLabel, v: c[section].avg, mine: c.mine }))
         .concat([{ id: STAT_AVG, label: '平均', full: data.average.label, v: data.average[section].avg, avg: true }]);
+    const bench = statBenchmark(section, data);
+    if (bench !== null) cols.push({ id: '__bench__', label: '上學期', full: '全校上學期平均', v: bench, bench: true });
     const max = cfg.max || Math.max(1, ...cols.map((c) => c.v || 0));
     const days = data.dates.length;
     setHtml(box, html`<div class="sbar-plot" role="group" aria-label="${`${data.gradeLabel || ''}各班近 ${days} 天的${cfg.name}，點一班看每天的變化`}">${html.join(cols.map((c) => {
             const h = c.v === null ? 0 : Math.max(3, Math.round((c.v / max) * 100));
+            if (c.bench) {
+                // 比較的基準：不能點，虛線框
+                return html`<div class="sbar-col bench" title="${`${c.full}：${statFmt(section, c.v)}`}">
+                        <span class="sbar-v">${cfg.digits ? c.v : Math.round(c.v)}</span>
+                        <span class="sbar-track"><span class="sbar" data-bar-height="${h}"></span></span>
+                        <span class="sbar-x">${c.label}<small>全校</small></span>
+                    </div>`;
+            }
             const on = st.selected === c.id;
             return html`<button type="button" class="sbar-col${c.avg ? ' avg' : ''}${c.mine ? ' mine' : ''}${on ? ' selected' : ''}"
                         data-action="selectStatClass" data-section="${section}" data-class="${c.id}"
@@ -3302,8 +3409,10 @@ function renderStatLine(section) {
         setHtml(box, html`<p class="stat-line-title">${title}</p><p class="field-hint">這段期間還沒有資料</p>`);
         return;
     }
-    const max = cfg.max || statNiceMax(series.flatMap((s) => s.values));
-    setHtml(box, html`<p class="stat-line-title">${title}</p><div class="cr-legend">${html.join(series.map((s) => html`<span class="cr-key ${s.cls}">${s.label}</span>`))}</div><div class="cr-wrap">${statLineSvg(statWidth(section), data.dates, series, max, cfg, title)}</div>`);
+    const bench = statBenchmark(section, data);
+    const ref = bench === null ? null : { value: bench, label: `上學期全校平均 ${statFmt(section, bench)}` };
+    const max = cfg.max || statNiceMax(series.flatMap((s) => s.values).concat(ref ? [ref.value] : []));
+    setHtml(box, html`<p class="stat-line-title">${title}</p><div class="cr-legend">${html.join(series.map((s) => html`<span class="cr-key ${s.cls}">${s.label}</span>`))}${ref ? html`<span class="cr-key bench">上學期全校平均</span>` : ''}</div><div class="cr-wrap">${statLineSvg(statWidth(section), data.dates, series, max, cfg, title, ref)}</div>`);
 }
 
 /**
@@ -3321,7 +3430,7 @@ function statWidth(section) {
  * 折線圖（SVG）。依容器實際寬度畫（1 單位＝1px），手機上字不會跟著縮小。
  * 沒資料的日子是 null：線在那裡斷開，不畫成 0。
  */
-function statLineSvg(width, dates, series, max, cfg, label) {
+function statLineSvg(width, dates, series, max, cfg, label, ref = null) {
     const W = Math.max(280, Math.round(width - 8));
     const H = 220, L = 52, R = 26, T = 26, B = 30;     // 上面留給單位（g CO₂e 比較長）；高度不超過手機版的 220px 上限
     const n = dates.length;
@@ -3366,68 +3475,109 @@ function statLineSvg(width, dates, series, max, cfg, label) {
     const values = n <= 10 ? html.join(first.values.map((v, i) => (v === null ? '' : html`
         <text class="cr-val ${first.cls}" x="${f(x(i))}" y="${f(labelY(v, i))}" text-anchor="middle">${cfg.digits ? v : Math.round(v)}</text>`))) : '';
 
+    // 比較基準（全校上學期平均）：一條水平虛線，右上角寫數字
+    const refLine = ref ? html`<line class="cr-ref" x1="${L}" x2="${W - R}" y1="${f(y(ref.value))}" y2="${f(y(ref.value))}"></line>
+        <text class="cr-ref-lab" x="${W - R}" y="${f(Math.max(T + 10, y(ref.value) - 5))}" text-anchor="end">${ref.label}</text>` : '';
     return html`<svg class="cr-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${label}">
-            ${grid}${xlab}${unitLab}
+            ${grid}${xlab}${unitLab}${refLine}
             ${html.join(series.slice().reverse().map(draw))}
             ${values}
         </svg>`;
 }
 
-/** 剩餘量區塊的「今日剩餘量」框跟著選到的班（或年級平均）。 */
-function renderSelectedToday() {
-    const st = statState.sections.leftover;
+/** 剩餘量、碳排量區塊的「今日」框跟著選到的班（或年級平均）。 */
+function renderSelectedToday(section) {
+    if (section !== 'leftover' && section !== 'carbon') return;
+    const st = statState.sections[section];
     const data = st.data;
-    if (!data) return renderTrendToday(null);
-    if (st.selected === STAT_AVG) return renderTrendToday(data.average.today, data.average.label, true);
+    if (!data) return renderTodayCompare(section, null);
+    if (st.selected === STAT_AVG) return renderTodayCompare(section, data.average.today, data.average.label, true, data);
     const row = data.classes.find((c) => c.classId === st.selected);
-    return renderTrendToday(row ? row.today : null, row ? row.classLabel : '', false);
+    return renderTodayCompare(section, row ? row.today : null, row ? row.classLabel : '', false, data);
 }
 
 /**
- * 今日剩餘量框：今日人均剩食克數，右邊是跟上一次（通常是昨天）比的增減百分比。
- * 比較少（或持平）→ 綠框、綠字；比較多 → 紅框、紅字；沒得比 → 不上色。
- * 人均只算已經按下「完成紀錄」的班，量到一半的數字不拿來比。
+ * 今日剩餘量／碳排量：今日、上一次（通常是昨天）、全校上學期平均畫成同一把尺的三條橫條。
+ * 比上一次少 → 綠框，多 → 紅框；下面一句話跟上學期平均比（少了多少，就是減了多少碳）。
+ * 人均只算已經記錄的班。碳排量＝人均剩食 × 2.5。
  */
-function renderTrendToday(t, label, isAverage) {
-    const box = document.getElementById('trendToday');
+function renderTodayCompare(section, t, label, isAverage, data) {
+    const box = document.getElementById(section === 'carbon' ? 'carbonToday' : 'trendToday');
     if (!box) return;
     box.className = 'trend-today';
     if (!t) { box.textContent = ''; return; }
-    const head = html`<div class="tt-head">今日剩餘量・${label}</div>`;
+    const carbon = section === 'carbon';
+    const k = carbon ? Number(data.co2ePerGram) || 2.5 : 1;
+    const unit = carbon ? 'g CO₂e' : 'g';
+    const r1 = (v) => Math.round(v * 10) / 10;
+    const val = (g) => (g === null || g === undefined ? null : r1(g * k));
+    const today = val(t.perCapitaG);
+    const c = t.compare;
+    const prev = c ? val(c.perCapitaG) : null;
+    const bench = statBenchmark(section, data);
+    const when = c ? (c.isYesterday ? '昨日' : statMd(c.date)) : '昨日';
+    const head = html`<div class="tt-head">${carbon ? '今日碳排量' : '今日剩餘量'}・${label}</div>`;
 
-    if (t.perCapitaG === null) {
-        setHtml(box, html`${head}<p class="tt-empty">${t.status === 'measuring' ? '還在稱重，午餐長按下「完成紀錄」後就會算出今天的人均' : '今天還沒有稱重紀錄'}</p>`);
+    if (today === null) {
+        setHtml(box, html`${head}<p class="tt-empty">${t.status === 'measuring' ? '還在記錄中' : '今天還沒有剩食紀錄'}</p>
+            ${bench !== null ? html`<p class="tt-sub">目標：比全校上學期平均 ${bench} ${unit} 少。</p>` : ''}`);
         return;
     }
 
-    const c = t.compare;
     let tone = '';
     let chip = '';
-    let versus = '前面沒有可以比較的紀錄';
     if (c) {
-        const when = c.isYesterday ? '昨日' : statMd(c.date);
-        versus = `較${when}（人均 ${c.perCapitaG} g）`;
         if (c.changePct === null) {
-            tone = 'bad';                               // 上次 0 g、今天有剩：一定是變多，只是算不出百分比
+            tone = 'bad';                               // 上次 0、今天有剩：一定是變多，只是算不出百分比
             chip = html`<span class="tt-change up">增加</span>`;
         } else {
             tone = c.changePct > 0 ? 'bad' : 'good';
             const sign = c.changePct > 0 ? '+' : c.changePct < 0 ? '−' : '±';
-            chip = html`<span class="tt-change ${c.changePct > 0 ? 'up' : 'down'}">${sign}${Math.abs(c.changePct)}%</span>`;
+            chip = html`<span class="tt-change ${c.changePct > 0 ? 'up' : 'down'}">較${when} ${sign}${Math.abs(c.changePct)}%</span>`;
         }
     }
     if (tone) box.classList.add(tone);
 
+    const rows = [
+        { key: 'prev', name: c ? when : '前一次', v: prev },
+        { key: 'today', name: '今日', v: today },
+        { key: 'bench', name: '上學期平均', v: bench },
+    ].filter((r) => r.key !== 'bench' || r.v !== null);
+    const max = Math.max(1, ...rows.map((r) => r.v || 0)) * 1.08;
+    const bars = html.join(rows.map((r) => html`
+        <div class="cmp-row ${r.key}">
+            <span class="cmp-name">${r.name}</span>
+            <span class="cmp-track"><span class="cmp-bar" data-bar-width="${r.v === null ? 0 : Math.max(2, Math.round((r.v / max) * 100))}"></span></span>
+            <span class="cmp-val">${r.v === null ? '沒有紀錄' : `${r.v} ${unit}`}</span>
+        </div>`));
+
+    let goal = '';
+    if (bench !== null) {
+        const diff = r1(today - bench);
+        const co2 = r1(Math.abs(diff) * (carbon ? 1 : Number(data.co2ePerGram) || 2.5));
+        if (diff < 0) {
+            goal = carbon
+                ? html`<p class="tt-goal good">🌍 比上學期全校平均少排 <strong>${-diff} g CO₂e</strong>，這就是今天每人的減碳量！</p>`
+                : html`<p class="tt-goal good">🎉 比上學期全校平均少剩 <strong>${-diff} g</strong>，等於每人少排 ${co2} g CO₂e，繼續保持！</p>`;
+        } else if (diff > 0) {
+            goal = html`<p class="tt-goal bad">還比上學期全校平均多 <strong>${diff} ${unit}</strong>，一起把午餐吃完，就能追上！</p>`;
+        } else {
+            goal = html`<p class="tt-goal">跟上學期全校平均一樣，再少一點就贏了！</p>`;
+        }
+    }
     const scale = isAverage
-        ? `已完成 ${t.classesDone} 班${t.classesMeasuring ? `，還有 ${t.classesMeasuring} 班在量` : ''}`
-        : `全班共 ${Math.round(t.leftoverG)} g、${t.servings} 份`;
+        ? `已記錄 ${t.classesDone} 班${t.classesMeasuring ? `，還有 ${t.classesMeasuring} 班在記錄` : ''}`
+        : (t.leftoverG !== null && t.leftoverG !== undefined ? `全班剩食 ${Math.round(t.leftoverG)} g、${t.servings} 份` : '');
     setHtml(box, html`${head}
         <div class="tt-main">
             <span class="tt-label">人均</span>
-            <span class="tt-value">${t.perCapitaG}<small> g</small></span>
+            <span class="tt-value">${today}<small> ${unit}</small></span>
             ${chip}
         </div>
-        <p class="tt-sub">${versus}　·　${scale}</p>`);
+        <div class="cmp-bars">${bars}</div>
+        ${goal}
+        ${scale ? html`<p class="tt-sub">${scale}</p>` : ''}`);
+    applyBarSizes(box);
 }
 
 function setStatRange(el) {
@@ -3654,19 +3804,11 @@ const ACTION_HANDLERS = {
     submitSurvey,
     skipIntro,
     scrollToSection: (el) => scrollToSection(el.dataset.arg),
-    openLottery,
-    closeLottery,
     spinLottery,
     // 老師：本班餐盤結果（唯讀）
     loadClassPlates: () => loadClassPlates(),
-    // 午餐長：全班剩食紀錄
-    startRecord,
-    finalizeRecord,
     // 學生：拍餐盤
     capturePlate: (el) => capturePlate(el),
-    // 跨班菜品（包一層：data-action 會把按鈕元素當第一個參數傳進來，
-    //           會被誤當成 opts，導致 silent 判斷讀到 HTMLElement）
-    loadSupportDishes: () => loadSupportDishes(),
     togglePassword: (el) => togglePassword(el),
     // 技術員：稱重模組
     loadDevices,
@@ -3675,7 +3817,7 @@ const ACTION_HANDLERS = {
     setTareManual: (el) => setTareManual(el),
     setTareLatest: (el) => setTareLatest(el),
     showReadings: (el) => showReadings(el),
-    // 剩餘量、減碳量、光盤率的長條圖
+    // 剩餘量、碳排量、光盤率的長條圖
     setStatRange: (el) => setStatRange(el),
     selectStatClass: (el) => selectStatClass(el),
     setStatGrade: (el) => setStatGrade(el),
@@ -3692,9 +3834,18 @@ const ACTION_HANDLERS = {
     syncStudentsDryRun: () => syncStudentsDryRun(),
     saveShopState: () => saveShopState(),
     deleteDeviceRow: (el) => deleteDeviceRow(el),
+    // 午餐長：全班剩食紀錄（合併稱重）
     loadWeighQueue: () => loadWeighQueue(),
     weighDish: (el) => weighDish(el),
+    weighManual: (el) => weighManual(el),
     weighEmptied: (el) => weighEmptied(el),
+    remeasureWeigh: () => remeasureWeigh(),
+    cancelRemeasure: () => cancelRemeasure(),
+    // 家長：分享物資
+    previewDonation: () => previewDonation(),
+    editDonation: () => editDonation(),
+    submitDonation: (el) => submitDonation(el),
+    withdrawDonation: (el) => withdrawDonation(el),
     loadBucketTare: () => loadBucketTare(),
     measureTare: (el) => measureTare(el),
     saveTare: (el) => saveTare(el),

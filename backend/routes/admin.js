@@ -20,6 +20,8 @@ const consistency = require('../lib/consistency');
 const noticeCtl = require('../controllers/noticeController');
 const rewardCtl = require('../controllers/rewardController');
 const poolCtl = require('../controllers/lotteryPoolController');
+const donationCtl = require('../controllers/donationController');
+const exportCtl = require('../controllers/exportController');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { ROLES } = require('../config/schema');
 const { createReauthLimiter } = require('../lib/rateLimit');
@@ -78,6 +80,12 @@ router.patch('/reports/:id', ...adminOnly, noticeCtl.adminUpdateReport);
 router.delete('/reports/:id', ...adminOnly, noticeCtl.adminDeleteReport);
 router.get('/rewards', ...adminOnly, rewardCtl.listRewards);
 router.patch('/rewards/:kind/:id', ...adminOnly, rewardCtl.handleReward);
+// 家長分享的物資：確認收到 → 加入抽獎獎池（或婉拒）
+router.get('/donations', ...adminOnly, donationCtl.listDonations);
+router.patch('/donations/:id', ...adminOnly, donationCtl.handleDonation);
+// 報表（Excel）：團膳建議供應量、菜色喜好統計
+router.get('/export/supply', ...adminOnly, exportCtl.exportSupply);
+router.get('/export/preferences', ...adminOnly, exportCtl.exportPreferences);
 router.get('/bucket-tare', ...adminOnly, getBucketTare);
 router.post('/bucket-tare/measure', ...adminOnly, measureBucketTare);
 router.put('/bucket-tare', ...adminOnly, updateBucketTare);

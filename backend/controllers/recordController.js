@@ -1,37 +1,46 @@
 /**
- * 全班剩食紀錄（午餐長依序稱重）。
+ * 全班剩食紀錄：所有菜色倒進同一個廚餘桶，一班一天量一次。
  *
- * 一班一天一場。一個班級一台秤，午餐長把當天每道菜的桶子一桶一桶放上去，
- * 每一筆只需要兩個資訊：**現在這桶是哪道菜**，以及**秤上的讀數**。
- * 桶型由菜色推得（主食→主食桶、主菜/副菜/蔬菜→菜桶、湯品→湯桶），
- * 所以現場不必選桶、不必歸零：
+ * 輸入方式由管理員面板決定（settings.record.inputMode）：
+ *   scale  ＝ 物聯網秤：廚餘桶放上這班的秤，按「讀取並記錄」，
+ *            剩食 = 秤的 netG − 廚餘桶皮重（lib/bucketTare.js，全校共用）
+ *   manual ＝ 手動輸入：午餐長或導師直接填剩食公克數（不含桶子）
+ * 不管哪一種，都可以按「全部吃光」記 0。秤模式下秤壞了，管理員可以代為手動輸入。
  *
- *      剩餘量 = 秤的 netG − 該桶型皮重
+ * 量一次就完成當天紀錄（status: done），再量一次會覆蓋。寫入時同時更新：
+ *   meal_sessions/{班_日期}            當天這班的場次：份數、供應量、這一次的結果
+ *   dish_leftovers/{班_日期_all}       統計用的那一筆（slot = RECORD.COMBINED_SLOT）
+ * 人均剩食、曲線、年級比較都是「依班級、日期加總 dish_leftovers」，不必因為改成合併稱重而改寫。
+ * 以前逐道菜稱重留下的同一天各菜紀錄，在合併稱重時刪掉，不會跟合併那一筆重複加總。
  *
- * 每量一道就即時更新 `dish_leftovers`（每班每天每道菜一筆），
- * 跨班支援與剩餘量曲線才有即時資料可用。
- *
- * 這是**單純的紀錄**：結算只彙總全班剩了多少，不發幣、不排名。
- * 個人的回饋改由學生拍自己的餐盤（見 plateController）。
+ * 這是**單純的紀錄**：不發幣、不排名。個人的回饋由學生拍自己的餐盤（plateController）。
  *
  * 權限：本班午餐長、導師、管理員（middleware/auth.js 的 requireRecorder）。
- * 秤連不上時的**手動輸入重量**只限管理員（任何班、任何日期都可以補）。
+ * 午餐長、導師只能記今天；補登過去的日期只限管理員。
  */
 const { db, admin } = require('../config/firebase');
-const { COL, ids, ROLES, MENU_SLOTS, SLOT_LABEL, SLOT_CATEGORY } = require('../config/schema');
-const { today, isYmd } = require('../lib/dates');
-const { summarize, round, leftoverFromWeight } = require('../lib/scoring');
+const { COL, ids, ROLES, MENU_SLOTS, SLOT_LABEL, SLOT_CATEGORY, RECORD } = require('../config/schema');
+const { today, isYmd, addDays } = require('../lib/dates');
+const { round } = require('../lib/scoring');
+const { getSettings } = require('../lib/settings');
 const bucketTare = require('../lib/bucketTare');
 const scaleReadings = require('../lib/scaleReadings');
 
+const COMBINED = RECORD.COMBINED_SLOT;
+/** 手動輸入的上限：一班一餐剩 200 公斤以上一定是打錯。 */
+const MAX_LEFTOVER_G = 200000;
+
 const serverTime = () => admin.firestore.FieldValue.serverTimestamp();
 const bad = (res, status, message, extra = {}) => res.status(status).json({ success: false, message, ...extra });
+const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, extra });
 
 const sessionRef = (classId, date) => db.collection(COL.mealSessions).doc(ids.mealSession(classId, date));
+const leftoverRef = (classId, date, slot) => db.collection(COL.dishLeftovers).doc(ids.dishLeftover(classId, date, slot));
+
+const METHOD_LABEL = { scale: '物聯網秤', manual: '手動輸入', emptied: '全部吃光' };
 
 /**
  * 寫入紀錄的日期。午餐長、導師只能記今天；補登過去的日期只限管理員；誰都不能記未來。
- * 以前任何人都能在 body 帶 date，等於能拿今天的秤讀數改寫任何一天的歷史剩食。
  * 回傳 { date } 或 { error }。
  */
 function writeDate(req) {
@@ -42,8 +51,12 @@ function writeDate(req) {
   return { date };
 }
 
-/** 「今日」或「11-27」——補登過去的日期時，錯誤訊息要講對是哪一天。 */
 const dayWord = (date) => (date === today() ? '今日' : `${date} `);
+
+async function inputMode() {
+  const settings = await getSettings();
+  return settings.record && settings.record.inputMode === 'manual' ? 'manual' : 'scale';
+}
 
 async function loadSession(classId, date) {
   const snap = await sessionRef(classId, date).get();
@@ -64,60 +77,113 @@ async function getDishMap(dishIds) {
   if (unique.length === 0) return new Map();
   const snaps = await db.getAll(...unique.map((id) => db.collection(COL.dishes).doc(id)));
   const map = new Map();
-  snaps.forEach((s) => {
-    if (s.exists) map.set(s.id, { dishId: s.id, ...s.data() });
-  });
+  snaps.forEach((s) => { if (s.exists) map.set(s.id, { dishId: s.id, ...s.data() }); });
   return map;
 }
 
-/** 依稱重順序列出今天有的菜（沒排菜的欄位略過）。 */
-function orderedDishes(session) {
-  const dishes = session.dishes || {};
-  return MENU_SLOTS.map((slot) => dishes[slot]).filter((d) => d && d.dishId);
+/**
+ * 組出一場（還沒寫進資料庫）：份數＝班級人數，供應量＝各菜每人份量 × 份數。
+ * 每道菜的單價與碳排係數一起記下來，合併稱重時用供應量的比例把剩食分攤回各菜，估算耗損與碳排。
+ */
+async function buildSession(classId, date, uid) {
+  const menuSlots = await getMenuSlots(date);
+  if (!menuSlots) throw fail(404, `${date} 沒有菜單（或不供餐），不需要紀錄`);
+  const classSnap = await db.collection(COL.classes).doc(classId).get();
+  if (!classSnap.exists) throw fail(404, '查無此班級');
+  const klass = classSnap.data();
+  const servings = Number(klass.headcount || 0);
+  if (servings <= 0) throw fail(400, '此班級尚未設定人數，無法換算人均剩食');
+
+  const dishMap = await getDishMap(MENU_SLOTS.map((s) => menuSlots[s]));
+  const dishes = {};
+  for (const slot of MENU_SLOTS) {
+    const dishId = menuSlots[slot] || null;
+    if (!dishId) continue;
+    const dish = dishMap.get(dishId);
+    dishes[slot] = {
+      slot,
+      label: SLOT_LABEL[slot],
+      category: (dish && dish.category) || SLOT_CATEGORY[slot],
+      dishId,
+      dishName: dish ? dish.name : SLOT_LABEL[slot],
+      suppliedG: dish ? round(Number(dish.portionG || 0) * servings, 1) : 0,
+      unitCost: dish ? Number(dish.unitCost || 0) : 0,
+      emissionFactor: dish ? Number(dish.emissionFactor || 0) : 0,
+    };
+  }
+  const suppliedG = round(Object.values(dishes).reduce((a, d) => a + d.suppliedG, 0), 1);
+  return {
+    sessionId: ids.mealSession(classId, date),
+    classId,
+    className: klass.name || null,
+    grade: klass.grade || null,
+    schoolId: klass.schoolId || null,
+    date,
+    menuId: date,
+    mode: 'combined',
+    status: 'measuring',
+    servings,
+    suppliedG,
+    dishes,
+    startedBy: uid,
+  };
 }
 
-const isWeighed = (d) => Boolean(d.weighedAt);
+/** 依菜單順序列出當天的菜（給畫面顯示「今天的菜」）。 */
+function dishList(session) {
+  const dishes = (session && session.dishes) || {};
+  return MENU_SLOTS.map((slot) => dishes[slot]).filter((d) => d && d.dishId)
+    .map((d) => ({ slot: d.slot, slotLabel: SLOT_LABEL[d.slot] || d.slot, dishName: d.dishName }));
+}
+
+/** 場次的供應總量（舊場次沒有 suppliedG 欄位就從各菜加總）。 */
+function suppliedOf(session) {
+  if (Number(session.suppliedG) > 0) return Number(session.suppliedG);
+  return round(Object.values(session.dishes || {}).reduce((a, d) => a + Number((d && d.suppliedG) || 0), 0), 1);
+}
+
+function presentRecorded(session) {
+  const c = session && session.combined;
+  if (!c) return null;
+  return {
+    leftoverG: Number(c.leftoverG || 0),
+    perCapitaG: session.wastePerCapitaG == null ? null : Number(session.wastePerCapitaG),
+    remainingPct: Math.round(Number(c.remainingRatio || 0) * 100),
+    method: c.method,
+    methodLabel: METHOD_LABEL[c.method] || c.method,
+    scaleNetG: c.scaleNetG ?? null,
+    tareG: c.tareG ?? null,
+    weighedAt: c.weighedAt && c.weighedAt.toDate ? c.weighedAt.toDate().toISOString() : null,
+  };
+}
 
 /** 對外的場次摘要（前端用）。 */
 function presentSession(session) {
-  const list = orderedDishes(session);
   return {
-    sessionId: session.id,
+    sessionId: session.id || session.sessionId,
     classId: session.classId,
     className: session.className,
     date: session.date,
     status: session.status,
     servings: session.servings,
-    progress: { done: list.filter(isWeighed).length, total: list.length },
+    suppliedG: suppliedOf(session),
+    dishes: dishList(session),
+    recorded: presentRecorded(session),
     summary: session.summary || null,
     wastePerCapitaG: session.wastePerCapitaG == null ? null : session.wastePerCapitaG,
-    finalizedAt: session.finalizedAt ? session.finalizedAt.toDate().toISOString() : null,
+    finalizedAt: session.finalizedAt && session.finalizedAt.toDate ? session.finalizedAt.toDate().toISOString() : null,
   };
 }
 
-/** 把一道菜寫進 dish_leftovers（跨班支援與剩餘量曲線的資料來源）。 */
-async function upsertDishLeftover(session, item) {
-  await db.collection(COL.dishLeftovers)
-    .doc(ids.dishLeftover(session.classId, session.date, item.slot))
-    .set({
-      schoolId: session.schoolId || null,
-      classId: session.classId,
-      className: session.className || null,
-      grade: session.grade || null,
-      date: session.date,
-      slot: item.slot,
-      dishId: item.dishId,
-      dishName: item.dishName,
-      category: item.category || null,
-      suppliedG: item.suppliedG || 0,
-      leftoverG: item.leftoverG || 0,
-      remainingRatio: item.remainingRatio || 0,
-      cost: item.cost || 0,
-      co2e: item.co2e || 0,
-      method: item.method || null,
-      sessionId: ids.mealSession(session.classId, session.date),
-      updatedAt: serverTime(),
-    }, { merge: true });
+/** 這班在這一天之前最近一次（7 天內）完成的人均剩食，給「比上次」用。 */
+async function previousPerCapita(classId, date) {
+  const dates = [];
+  for (let i = 1; i <= 7; i++) dates.push(addDays(date, -i));
+  const snaps = await db.getAll(...dates.map((d) => sessionRef(classId, d)), { fieldMask: ['date', 'status', 'wastePerCapitaG'] });
+  const found = snaps.filter((s) => s.exists).map((s) => s.data())
+    .filter((s) => s.status === 'done' && s.wastePerCapitaG != null)
+    .sort((a, b) => b.date.localeCompare(a.date))[0];
+  return found ? { date: found.date, perCapitaG: Number(found.wastePerCapitaG) } : null;
 }
 
 // ── 端點 ────────────────────────────────────────────────────────────
@@ -127,8 +193,7 @@ const getTodaySession = async (req, res) => {
   try {
     const { classId } = req;
     const date = isYmd(req.query.date) ? req.query.date : today();
-
-    const session = await loadSession(classId, date);
+    const [session, mode] = await Promise.all([loadSession(classId, date), inputMode()]);
     if (!session) {
       const menuSlots = await getMenuSlots(date);
       return res.status(200).json({
@@ -136,71 +201,31 @@ const getTodaySession = async (req, res) => {
         status: 'none',
         date,
         classId,
+        mode,
         menuReady: Boolean(menuSlots),
-        message: menuSlots ? '今日尚未開始紀錄' : '今天沒有菜單（或不供餐），不需要紀錄',
+        message: menuSlots ? '今日還沒記錄剩食' : '今天沒有菜單（或不供餐），不需要紀錄',
       });
     }
-    return res.status(200).json({ success: true, status: session.status, session: presentSession(session) });
+    return res.status(200).json({ success: true, status: session.status, mode, session: presentSession(session) });
   } catch (error) {
     console.error('取得今日場次失敗:', error);
     return bad(res, error.status || 500, error.message || '取得今日場次失敗');
   }
 };
 
-/** POST /api/record/start — 建立當日場次（同班同日重複呼叫回同一場）*/
+/** POST /api/record/start — 建立當日場次（同班同日重複呼叫回同一場）。記錄時會自動建立，這支留著相容舊畫面。 */
 const startSession = async (req, res) => {
   try {
     const { classId } = req;
     const { date, error: dateError } = writeDate(req);
     if (dateError) return bad(res, 403, dateError);
-
     const existing = await loadSession(classId, date);
     if (existing) {
       return res.status(200).json({ success: true, session: presentSession(existing), message: '沿用今日已開始的紀錄' });
     }
-
-    const menuSlots = await getMenuSlots(date);
-    if (!menuSlots) return bad(res, 404, `${date} 沒有菜單（或不供餐），請先由管理員排菜`);
-
-    const classSnap = await db.collection(COL.classes).doc(classId).get();
-    if (!classSnap.exists) return bad(res, 404, '查無此班級');
-    const klass = classSnap.data();
-    const servings = Number(klass.headcount || 0);
-    if (servings <= 0) return bad(res, 400, '此班級尚未設定人數，無法換算供應量');
-
-    const dishMap = await getDishMap(MENU_SLOTS.map((s) => menuSlots[s]));
-    const dishes = {};
-    for (const slot of MENU_SLOTS) {
-      const dishId = menuSlots[slot] || null;
-      if (!dishId) continue;
-      const dish = dishMap.get(dishId);
-      dishes[slot] = {
-        slot,
-        label: SLOT_LABEL[slot],
-        category: (dish && dish.category) || SLOT_CATEGORY[slot],
-        dishId,
-        dishName: dish ? dish.name : SLOT_LABEL[slot],
-        suppliedG: dish ? round(Number(dish.portionG || 0) * servings, 1) : 0,
-      };
-    }
-
-    const session = {
-      sessionId: ids.mealSession(classId, date),
-      classId,
-      className: klass.name || null,
-      grade: klass.grade || null,
-      schoolId: klass.schoolId || null,
-      date,
-      menuId: date,
-      status: 'measuring',
-      servings,
-      dishes,
-      startedBy: req.user.uid,
-      startedAt: serverTime(),
-    };
-    await sessionRef(classId, date).set(session);
-
-    return res.status(201).json({ success: true, session: presentSession({ id: session.sessionId, ...session }) });
+    const session = await buildSession(classId, date, req.user.uid);
+    await sessionRef(classId, date).set({ ...session, startedAt: serverTime() });
+    return res.status(201).json({ success: true, session: presentSession(session) });
   } catch (error) {
     console.error('建立場次失敗:', error);
     return bad(res, error.status || 500, error.message || '建立場次失敗');
@@ -209,231 +234,231 @@ const startSession = async (req, res) => {
 
 /**
  * GET /api/record/weigh-queue
- * 今天要量哪幾道、順序、各自用哪種桶、哪幾道已經量完，以及秤的即時讀數。
+ * 記錄畫面要的全部：輸入方式、今天的菜、供應量、廚餘桶皮重、秤的即時讀數、已記錄的結果。
+ * （路徑沿用逐道菜稱重時的名字，前端與技術文件不必改網址。）
  */
 const getWeighQueue = async (req, res) => {
   try {
     const { classId } = req;
     const date = isYmd(req.query.date) ? req.query.date : today();
-    const session = await loadSession(classId, date);
-    if (!session) {
-      // 還沒開始不是錯誤：前端據此顯示「開始今日紀錄」，不必當成失敗處理
-      const menuSlots = await getMenuSlots(date);
-      return res.status(200).json({
-        success: true, date, classId, status: 'none', menuReady: Boolean(menuSlots),
-        queue: [], progress: { done: 0, total: 0, allDone: false }, blocked: [],
-      });
+    const [session, mode] = await Promise.all([loadSession(classId, date), inputMode()]);
+
+    // 還沒記錄：試著組出今天的場次給畫面看（不寫入）；沒有菜單就說不用記
+    let view = session;
+    let menuReady = true;
+    let problem = null;
+    if (!view) {
+      try {
+        view = await buildSession(classId, date, req.user.uid);
+      } catch (e) {
+        if (!e.status) throw e;
+        menuReady = e.status !== 404;
+        problem = e.message;
+        view = null;
+      }
     }
 
-    const [tares, reading] = await Promise.all([
-      bucketTare.getTares(),
-      scaleReadings.latestByClass(classId),
-    ]);
+    let tare = null;
+    let scale = null;
+    if (mode === 'scale') {
+      const [tares, reading] = await Promise.all([bucketTare.getTares(), scaleReadings.latestByClass(classId)]);
+      const t = bucketTare.tareForSlot(COMBINED, tares);
+      tare = t.ok ? { ok: true, tareG: t.tareG, label: t.label } : { ok: false, reason: t.reason };
+      scale = { state: reading.state, note: reading.note || null, netG: reading.value_g ?? null };
+    }
 
-    const queue = orderedDishes(session).map((item) => {
-      const tare = bucketTare.tareForSlot(item.slot, tares);
-      return {
-        slot: item.slot,
-        slotLabel: SLOT_LABEL[item.slot] || item.slot,
-        dishId: item.dishId,
-        dishName: item.dishName,
-        bucketType: tare.bucketType,
-        bucketLabel: tare.ok ? tare.label : bucketTare.bucketTypeLabel(tare.bucketType),
-        tareG: tare.ok ? tare.tareG : null,
-        tareReady: tare.ok,
-        tareProblem: tare.ok ? null : tare.reason,
-        weighed: isWeighed(item),
-        leftoverG: isWeighed(item) ? Number(item.leftoverG || 0) : null,
-        suppliedG: Number(item.suppliedG || 0) || null,
-      };
-    });
-
-    const done = queue.filter((q) => q.weighed).length;
     return res.status(200).json({
       success: true,
       date,
       classId,
-      // 'done' = 已結算：前端據此停止每 2 秒的讀數輪詢
-      status: session.status || null,
-      servings: session.servings,
-      scale: { state: reading.state, note: reading.note || null, netG: reading.value_g ?? null },
-      queue,
-      progress: { done, total: queue.length, allDone: queue.length > 0 && done === queue.length },
-      blocked: queue.filter((q) => !q.tareReady).map((q) => q.tareProblem),
+      mode,
+      modeLabel: RECORD.INPUT_MODES[mode],
+      status: session ? session.status : 'none',
+      menuReady,
+      problem,
+      servings: view ? view.servings : null,
+      suppliedG: view ? suppliedOf(view) : null,
+      dishes: dishList(view),
+      tare,
+      scale,
+      recorded: presentRecorded(session),
+      previous: await previousPerCapita(classId, date),
     });
   } catch (error) {
-    console.error('取得稱重清單失敗:', error);
-    return bad(res, 500, error.message || '取得稱重清單失敗');
+    console.error('取得記錄畫面失敗:', error);
+    return bad(res, 500, error.message || '取得記錄畫面失敗');
   }
 };
 
 /**
  * POST /api/record/weigh
- * body: { slot, netG?, emptied?, date? }
+ * body: { leftoverG?, emptied?, date?, classId? }
  *
- * netG 不給就從這個班級的秤讀最新值（正常操作就是這樣：放上去、按確認）。
- * 給 netG＝秤連不上時的手動輸入，只限管理員——那等於繞過感測器，要由負責的人做。
- * emptied:true 代表「這道全部吃完」，一鍵記 0，不必把空桶放上去。
- * 已結算的場次再量一次會重新開啟，要再結算一次。
+ *   emptied: true      全部吃光，記 0
+ *   leftoverG: 數字     手動輸入剩食公克數（不含桶子）。手動模式人人可用；秤模式只限管理員代填
+ *   都沒有              秤模式：讀這班的秤最新讀數，扣掉廚餘桶皮重
  */
 const weighDish = async (req, res) => {
   try {
     const { classId } = req;
     const { date, error: dateError } = writeDate(req);
     if (dateError) return bad(res, 403, dateError);
-    const slot = String(req.body.slot || '').trim();
-    const emptied = Boolean(req.body.emptied);
-
-    if (!MENU_SLOTS.includes(slot)) {
-      return bad(res, 400, `slot 需為 ${MENU_SLOTS.join(' / ')}`);
-    }
-    if (req.body.netG != null && !emptied && req.user.role !== ROLES.ADMIN) {
-      return bad(res, 403, '手動輸入重量只限管理員；秤連不上時請聯絡管理員');
-    }
-
-    const session = await loadSession(classId, date);
-    if (!session) return bad(res, 404, `${dayWord(date)}尚未開始紀錄，請先開始`);
-    const item = (session.dishes || {})[slot];
-    if (!item || !item.dishId) return bad(res, 404, `今天的菜單沒有「${SLOT_LABEL[slot] || slot}」`);
+    const mode = await inputMode();
+    const emptied = Boolean(req.body && req.body.emptied);
+    const typed = req.body && req.body.leftoverG != null && req.body.leftoverG !== '' ? req.body.leftoverG : null;
 
     const warnings = [];
-    let measuredG = 0;
-    let reading = { state: 'disabled', note: '吃光，未使用磅秤' };
-    let tareG = 0;
-    let bucketType = bucketTare.bucketTypeForSlot(slot);
+    let leftoverG = 0;
+    let method = 'emptied';
+    let scaleNetG = null;
+    let tareG = null;
 
-    if (!emptied) {
-      // 皮重要先設定好，否則算不出剩餘量
-      const tare = bucketTare.tareForSlot(slot, await bucketTare.getTares());
-      if (!tare.ok) return bad(res, 409, tare.reason, { bucketType: tare.bucketType });
-      tareG = tare.tareG;
-      bucketType = tare.bucketType;
-
-      if (req.body.netG != null) {
-        const v = Number(req.body.netG);
-        if (!Number.isFinite(v)) return bad(res, 400, 'netG 必須是數字');
-        measuredG = v - tareG;
-        reading = { state: 'manual', note: '管理員手動輸入', value_g: v };
-        warnings.push('這筆是管理員手動輸入的讀數，不是由磅秤讀取');
-      } else {
-        reading = await scaleReadings.latestByClass(classId);
-        if (reading.state !== 'ok') {
-          return bad(res, 409,
-            `秤目前讀不到有效重量：${reading.note || reading.state}。`
-            + '請確認裝置在線，或改用手動輸入。',
-            { scale: reading });
-        }
-        measuredG = Number(reading.value_g) - tareG;
+    if (!emptied && typed !== null) {
+      if (mode !== 'manual' && req.user.role !== ROLES.ADMIN) {
+        return bad(res, 403, '現在是物聯網秤記錄；要改成手動輸入，請管理員到「設定」切換');
       }
-
-      if (measuredG < -30) {
+      const v = Number(typed);
+      if (!Number.isFinite(v) || v < 0) return bad(res, 400, '剩食重量要填 0 以上的數字（公克）');
+      if (v > MAX_LEFTOVER_G) return bad(res, 400, `剩食 ${v} g 太多了，請確認單位是公克`);
+      leftoverG = round(v, 1);
+      method = 'manual';
+      if (mode !== 'manual') warnings.push('這筆是管理員手動輸入的重量，不是由秤讀取');
+    } else if (!emptied) {
+      if (mode === 'manual') return bad(res, 400, '請填剩食重量（公克，不含桶子）');
+      const t = bucketTare.tareForSlot(COMBINED, await bucketTare.getTares());
+      if (!t.ok) return bad(res, 409, t.reason);
+      tareG = t.tareG;
+      const reading = await scaleReadings.latestByClass(classId);
+      if (reading.state !== 'ok') {
         return bad(res, 409,
-          `扣掉皮重後是負的（${Math.round(measuredG)} g）。`
-          + `多半是「${bucketTare.bucketTypeLabel(bucketType)}」的皮重設錯，或放上去的是別種桶。`,
-          { measuredG, tareG, reading });
+          `秤目前讀不到有效重量：${reading.note || reading.state}。請確認裝置在線；秤壞了請管理員代為手動輸入。`,
+          { scale: reading });
       }
-      if (measuredG < 0) {
-        warnings.push('扣掉皮重後略小於 0，已當作 0（磅秤雜訊）');
-        measuredG = 0;
+      scaleNetG = Number(reading.value_g);
+      const measured = scaleNetG - tareG;
+      if (measured < -30) {
+        return bad(res, 409,
+          `扣掉廚餘桶皮重後是負的（${Math.round(measured)} g）。多半是皮重設錯，或放上去的不是廚餘桶。`,
+          { measuredG: measured, tareG });
       }
+      if (measured < 0) warnings.push('扣掉皮重後略小於 0，已當作 0（磅秤雜訊）');
+      leftoverG = round(Math.max(0, measured), 1);
+      method = 'scale';
     }
 
-    const dish = (await getDishMap([item.dishId])).get(item.dishId);
-    if (!dish) return bad(res, 404, '查無此菜色資料');
+    let session = await loadSession(classId, date);
+    const isNew = !session;
+    if (!session) session = await buildSession(classId, date, req.user.uid);
 
-    const calc = leftoverFromWeight(dish, emptied ? 0 : measuredG, session.servings);
-    warnings.push(...calc.warnings);
+    const suppliedG = suppliedOf(session);
+    const ratio = suppliedG > 0 ? leftoverG / suppliedG : 0;
+    if (suppliedG > 0 && leftoverG > suppliedG * 1.05) {
+      warnings.push(`剩食 ${leftoverG} g 比供應量 ${suppliedG} g 還多，請確認重量或班級人數`);
+    }
+    // 耗損與碳排：剩食按各菜供應量的比例分攤回去，再用各菜的單價與碳排係數估算
+    let cost = 0;
+    let co2e = 0;
+    Object.values(session.dishes || {}).forEach((d) => {
+      if (!d || !(suppliedG > 0)) return;
+      const share = Number(d.suppliedG || 0) / suppliedG;
+      const kg = (leftoverG * share) / 1000;
+      cost += kg * Number(d.unitCost || 0);
+      co2e += kg * Number(d.emissionFactor || 0);
+    });
+    cost = round(cost, 2);
+    co2e = round(co2e, 3);
+    const perCapita = session.servings > 0 ? round(leftoverG / session.servings, 1) : 0;
 
-    const updated = {
-      ...item,
-      suppliedG: calc.suppliedG,
-      leftoverG: calc.leftoverG,
-      remainingRatio: calc.remainingRatio,
-      rawRatio: calc.rawRatio,
-      cost: calc.cost,
-      co2e: calc.co2e,
-      // 這一筆的來源：量測、手動輸入、還是宣告吃光
-      method: emptied ? 'emptied' : (reading.state === 'manual' ? 'manual' : 'scale'),
-      scaleNetG: emptied ? null : (reading.value_g ?? null),
-      bucketType,
-      tareG: emptied ? null : tareG,
+    const combined = {
+      leftoverG,
+      suppliedG,
+      remainingRatio: Math.min(1, Math.max(0, ratio)),
+      rawRatio: round(ratio, 4),
+      method,
+      scaleNetG,
+      tareG,
+      cost,
+      co2e,
       weighedBy: req.user.uid,
       weighedAt: serverTime(),
     };
 
-    await sessionRef(classId, date).update({
-      [`dishes.${slot}`]: updated,
-      status: 'measuring',
+    const batch = db.batch();
+    const sref = sessionRef(classId, date);
+    const fields = {
+      mode: 'combined',
+      suppliedG,
+      combined,
+      status: 'done',
+      summary: { totalG: leftoverG, totalCost: cost, totalCo2e: co2e },
+      wastePerCapitaG: perCapita,
+      finalizedBy: req.user.uid,
+      finalizedAt: serverTime(),
+      updatedAt: serverTime(),
+    };
+    if (isNew) batch.set(sref, { ...session, ...fields, startedAt: serverTime() });
+    else batch.update(sref, fields);
+    batch.set(leftoverRef(classId, date, COMBINED), {
+      schoolId: session.schoolId || null,
+      classId,
+      className: session.className || null,
+      grade: session.grade || null,
+      date,
+      slot: COMBINED,
+      dishId: null,
+      dishName: RECORD.COMBINED_LABEL,
+      category: null,
+      suppliedG,
+      leftoverG,
+      remainingRatio: combined.remainingRatio,
+      cost,
+      co2e,
+      method,
+      sessionId: ids.mealSession(classId, date),
       updatedAt: serverTime(),
     });
-    await upsertDishLeftover(session, updated);
+    // 同一天以前逐道菜量過的紀錄（改版當天可能有）刪掉，不然會跟合併那一筆重複加總
+    MENU_SLOTS.forEach((slot) => batch.delete(leftoverRef(classId, date, slot)));
+    await batch.commit();
 
-    // 回傳進度，前端才知道下一道要量什麼
-    const remaining = orderedDishes(session)
-      .filter((d) => d.slot !== slot && !isWeighed(d))
-      .map((d) => ({ slot: d.slot, slotLabel: SLOT_LABEL[d.slot] || d.slot, dishName: d.dishName }));
-
+    const previous = await previousPerCapita(classId, date);
     return res.status(200).json({
       success: true,
-      message: emptied
-        ? `已記錄「${item.dishName}」吃光`
-        : `已記錄「${item.dishName}」剩 ${calc.leftoverG} g`,
-      slot,
-      dishName: item.dishName,
-      bucketType,
-      bucketLabel: bucketTare.bucketTypeLabel(bucketType),
-      scaleNetG: updated.scaleNetG,
-      tareG: updated.tareG,
-      leftoverG: calc.leftoverG,
-      suppliedG: calc.suppliedG,
-      remainingRatio: calc.remainingRatio,
+      message: method === 'emptied'
+        ? `已記錄：${dayWord(date)}全部吃光 🎉`
+        : `已記錄：${dayWord(date)}全班剩食 ${leftoverG} g（人均 ${perCapita} g）`,
+      leftoverG,
+      perCapitaG: perCapita,
+      suppliedG,
+      servings: session.servings,
+      remainingPct: Math.round(combined.remainingRatio * 100),
+      method,
+      methodLabel: METHOD_LABEL[method],
+      scaleNetG,
+      tareG,
+      previous,
       warnings,
-      scale: { state: reading.state, note: reading.note || null },
-      remaining,
-      allDone: remaining.length === 0,
     });
   } catch (error) {
-    console.error('稱重失敗:', error);
-    return bad(res, error.status || 500, error.message || '稱重失敗');
+    if (error.status && error.status < 500) return bad(res, error.status, error.message, error.extra || {});
+    console.error('記錄剩食失敗:', error);
+    return bad(res, 500, error.message || '記錄剩食失敗');
   }
 };
 
-/** POST /api/record/finalize — 完成當日紀錄：彙總全班剩了多少（不發幣） */
+/** POST /api/record/finalize — 合併稱重量一次就完成；這支留著相容舊畫面，回報目前狀態。 */
 const finalizeSession = async (req, res) => {
   try {
     const { classId } = req;
     const { date, error: dateError } = writeDate(req);
     if (dateError) return bad(res, 403, dateError);
-
     const session = await loadSession(classId, date);
-    if (!session) return bad(res, 404, `${dayWord(date)}尚未開始紀錄`);
-
-    const list = orderedDishes(session);
-    const pending = list.filter((d) => !isWeighed(d));
-    if (pending.length > 0) {
-      return bad(res, 400, `還有 ${pending.length} 道菜沒量`, {
-        pending: pending.map((d) => d.dishName),
-      });
-    }
-
-    const summary = summarize(list);
-    const wastePerCapitaG = session.servings > 0
-      ? round(Number(summary.totalG || 0) / session.servings, 1)
-      : 0;
-
-    await sessionRef(classId, date).update({
-      status: 'done',
-      summary,
-      wastePerCapitaG,
-      finalizedBy: req.user.uid,
-      finalizedAt: serverTime(),
-    });
-
+    if (!session || !session.combined) return bad(res, 400, `${dayWord(date)}還沒記錄剩食重量`);
     return res.status(200).json({
       success: true,
-      message: '今日紀錄完成！',
-      summary,
-      wastePerCapitaG,
+      message: '今日紀錄已完成',
+      summary: session.summary || null,
+      wastePerCapitaG: session.wastePerCapitaG,
       servings: session.servings,
     });
   } catch (error) {
@@ -444,7 +469,7 @@ const finalizeSession = async (req, res) => {
 
 /**
  * DELETE /api/record/session?classId=&date= （限管理員）
- * 整場重來：刪掉這班這天的場次與各菜紀錄。開錯日期、量到一半發現菜單錯了時用。
+ * 整天重來：刪掉這班這天的場次與剩食紀錄（含以前逐道菜的紀錄）。
  */
 const resetSession = async (req, res) => {
   try {
@@ -455,11 +480,9 @@ const resetSession = async (req, res) => {
     if (!session) return bad(res, 404, '這天沒有紀錄');
     const batch = db.batch();
     batch.delete(sessionRef(classId, date));
-    for (const slot of MENU_SLOTS) {
-      batch.delete(db.collection(COL.dishLeftovers).doc(ids.dishLeftover(classId, date, slot)));
-    }
+    [...MENU_SLOTS, COMBINED].forEach((slot) => batch.delete(leftoverRef(classId, date, slot)));
     await batch.commit();
-    return res.status(200).json({ success: true, message: `已清除 ${session.className || classId} 班 ${date} 的稱重紀錄` });
+    return res.status(200).json({ success: true, message: `已清除 ${session.className || classId} 班 ${date} 的剩食紀錄` });
   } catch (error) {
     console.error('重設紀錄失敗:', error);
     return bad(res, 500, error.message || '重設紀錄失敗');
