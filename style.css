@@ -4076,3 +4076,32 @@ html{
 .mini-label{ display:inline-flex; align-items:center; gap:4px; font-size:13px; white-space:nowrap; }
 .donation-ops button{ margin:2px; }
 .rule-row select{ min-width:9em; max-width:100%; font-size:15px; padding:6px 8px; }
+
+/* ── 出缺席（管理員）── */
+.abs-students{ margin:6px 0 4px; }
+.abs-student-grid{ display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 168px), 1fr)); gap:6px; }
+.abs-student{
+    display:flex; align-items:center; gap:6px;
+    padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:#fff;
+    font-size:14px; color:var(--ink); cursor:pointer; min-width:0;
+}
+.abs-student:has(input:checked){ border-color:#e0a03c; background:#fff7e8; }
+.abs-seat{ color:var(--muted); font-variant-numeric:tabular-nums; min-width:1.6em; }
+/* 名單欄要夠寬才讀得懂；手機上整張表在 .table-scroll 裡左右滑 */
+.abs-table{ min-width:600px; }
+.abs-upcoming{ min-width:560px; }
+.abs-upcoming td:first-child{ white-space:nowrap; }
+.abs-table tr.has-absent td{ background:#fffaf0; }
+.abs-table tr.total-row td{ font-weight:bold; background:var(--soft); }
+.abs-chip{
+    display:inline-flex; flex-wrap:wrap; align-items:baseline; gap:2px 6px;
+    margin:2px 6px 2px 0; padding:2px 8px; border-radius:999px;
+    background:#fff4e5; color:#8a4b08; font-size:13px;
+}
+.abs-chip.whole{ background:#fde8e8; color:#a12a2a; font-weight:bold; }
+.abs-chip small{ color:inherit; opacity:.8; font-weight:normal; }
+.abs-chip .link-btn{ font-size:12px; }
+/* 納入供應範圍的班：勾選是綠色（缺席的勾選是橘色） */
+.abs-student.scope-class:has(input:checked){ border-color:var(--brand-2); background:var(--brand-soft); }
+.abs-student.scope-class small{ margin-left:auto; }
+#supplyScopeBox .abs-student-grid{ margin:8px 0; }

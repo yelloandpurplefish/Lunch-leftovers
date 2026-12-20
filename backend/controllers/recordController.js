@@ -13,6 +13,10 @@
  * 人均剩食、曲線、年級比較都是「依班級、日期加總 dish_leftovers」，不必因為改成合併稱重而改寫。
  * 以前逐道菜稱重留下的同一天各菜紀錄，在合併稱重時刪掉，不會跟合併那一筆重複加總。
  *
+ * 份數（人均剩食的分母）＝當天的供餐人數＝班級人數 − 出缺席登記的缺席（lib/attendance.js），
+ * 跟團膳建議供應量同一個數字。記錄之後才登記或取消缺席，refreshServings() 會把那幾天已記錄的人均重算。
+ * 整班登記缺席的那天不用記錄。
+ *
  * 這是**單純的紀錄**：不發幣、不排名。個人的回饋由學生拍自己的餐盤（plateController）。
  *
  * 權限：本班午餐長、導師、管理員（middleware/auth.js 的 requireRecorder）。
@@ -20,7 +24,8 @@
  */
 const { db, admin } = require('../config/firebase');
 const { COL, ids, ROLES, MENU_SLOTS, SLOT_LABEL, SLOT_CATEGORY, RECORD } = require('../config/schema');
-const { today, isYmd, addDays } = require('../lib/dates');
+const { today, isYmd, addDays, rangeYmd } = require('../lib/dates');
+const { classServings } = require('../lib/attendance');
 const { round } = require('../lib/scoring');
 const { getSettings } = require('../lib/settings');
 const bucketTare = require('../lib/bucketTare');
@@ -81,8 +86,14 @@ async function getDishMap(dishIds) {
   return map;
 }
 
+/** 整班缺席的那天：不用記錄。 */
+function wholeAbsentError(date, head) {
+  return fail(409, `${date} 這班登記全班缺席${head.whole.reason ? `（${head.whole.reason}）` : ''}，不用記錄剩食；`
+    + '要記錄請先到管理員面板「出缺席」取消那筆登記');
+}
+
 /**
- * 組出一場（還沒寫進資料庫）：份數＝班級人數，供應量＝各菜每人份量 × 份數。
+ * 組出一場（還沒寫進資料庫）：份數＝當天供餐人數（班級人數 − 缺席），供應量＝各菜每人份量 × 份數。
  * 每道菜的單價與碳排係數一起記下來，合併稱重時用供應量的比例把剩食分攤回各菜，估算耗損與碳排。
  */
 async function buildSession(classId, date, uid) {
@@ -91,7 +102,9 @@ async function buildSession(classId, date, uid) {
   const classSnap = await db.collection(COL.classes).doc(classId).get();
   if (!classSnap.exists) throw fail(404, '查無此班級');
   const klass = classSnap.data();
-  const servings = Number(klass.headcount || 0);
+  const head = await classServings(classId, date);
+  if (head && head.whole) throw wholeAbsentError(date, head);
+  const servings = head ? head.servings : Number(klass.headcount || 0);
   if (servings <= 0) throw fail(400, '此班級尚未設定人數，無法換算人均剩食');
 
   const dishMap = await getDishMap(MENU_SLOTS.map((s) => menuSlots[s]));
@@ -123,10 +136,87 @@ async function buildSession(classId, date, uid) {
     mode: 'combined',
     status: 'measuring',
     servings,
+    enrolled: head ? head.enrolled : servings,
+    absent: head ? head.absent : 0,
     suppliedG,
     dishes,
     startedBy: uid,
   };
+}
+
+/**
+ * 已經有的場次，份數跟著現在的出缺席走：各菜供應量等比例調整（每人份量不變）。
+ * 份數沒變就回原物件；回傳的新物件還沒寫進資料庫。
+ */
+function withServings(session, head) {
+  const old = Number(session.servings) || 0;
+  if (!head || head.whole || head.servings <= 0 || old <= 0) return session;
+  if (head.servings === old && session.absent === head.absent && session.enrolled === head.enrolled) return session;
+  const f = head.servings / old;
+  const dishes = {};
+  Object.entries(session.dishes || {}).forEach(([k, d]) => {
+    dishes[k] = d ? { ...d, suppliedG: round(Number(d.suppliedG || 0) * f, 1) } : d;
+  });
+  const suppliedG = round(Object.values(dishes).reduce((a, d) => a + Number((d && d.suppliedG) || 0), 0), 1);
+  return { ...session, servings: head.servings, enrolled: head.enrolled, absent: head.absent, dishes, suppliedG };
+}
+
+/**
+ * 登記或取消缺席之後：這班 from～to（最多到今天）已經有的場次，份數與人均剩食重算。
+ * 整班缺席的日子不動（登記整班缺席時已經擋掉有紀錄的日子）。回傳重算了幾天。
+ */
+async function refreshServings(classId, from, to) {
+  const last = to < today() ? to : today();
+  if (!classId || from > last) return 0;
+  const days = Math.round((Date.parse(`${last}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000) + 1;
+  const dates = rangeYmd(from, days);
+  let changed = 0;
+  for (let i = 0; i < dates.length; i += 100) {
+    const snaps = await db.getAll(...dates.slice(i, i + 100).map((d) => sessionRef(classId, d)));
+    for (const snap of snaps) {
+      if (!snap.exists) continue;
+      const session = { id: snap.id, ...snap.data() };
+      const next = withServings(session, await classServings(classId, session.date));
+      if (next === session) continue;
+      const fields = {
+        servings: next.servings, enrolled: next.enrolled, absent: next.absent,
+        dishes: next.dishes, suppliedG: next.suppliedG, updatedAt: serverTime(),
+      };
+      const batch = db.batch();
+      if (session.combined) {
+        const leftoverG = Number(session.combined.leftoverG || 0);
+        const ratio = next.suppliedG > 0 ? leftoverG / next.suppliedG : 0;
+        Object.assign(fields, {
+          wastePerCapitaG: round(leftoverG / next.servings, 1),
+          'combined.suppliedG': next.suppliedG,
+          'combined.remainingRatio': Math.min(1, Math.max(0, ratio)),
+          'combined.rawRatio': round(ratio, 4),
+        });
+        const lref = leftoverRef(classId, session.date, COMBINED);
+        if ((await lref.get()).exists) {
+          batch.update(lref, { suppliedG: next.suppliedG, remainingRatio: Math.min(1, Math.max(0, ratio)), updatedAt: serverTime() });
+        }
+      }
+      batch.update(snap.ref, fields);
+      await batch.commit();
+      changed += 1;
+    }
+  }
+  return changed;
+}
+
+/** 這班這幾天有沒有已經記錄的剩食（登記整班缺席前檢查用）。回傳有紀錄的日期。 */
+async function recordedDates(classId, from, to) {
+  const last = to < today() ? to : today();
+  if (from > last) return [];
+  const days = Math.round((Date.parse(`${last}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000) + 1;
+  const dates = rangeYmd(from, days);
+  const out = [];
+  for (let i = 0; i < dates.length; i += 100) {
+    const snaps = await db.getAll(...dates.slice(i, i + 100).map((d) => sessionRef(classId, d)), { fieldMask: ['date', 'combined'] });
+    snaps.forEach((x) => { if (x.exists && x.data().combined) out.push(x.data().date); });
+  }
+  return out;
 }
 
 /** 依菜單順序列出當天的菜（給畫面顯示「今天的菜」）。 */
@@ -166,6 +256,7 @@ function presentSession(session) {
     date: session.date,
     status: session.status,
     servings: session.servings,
+    absent: Number(session.absent || 0),
     suppliedG: suppliedOf(session),
     dishes: dishList(session),
     recorded: presentRecorded(session),
@@ -247,7 +338,12 @@ const getWeighQueue = async (req, res) => {
     let view = session;
     let menuReady = true;
     let problem = null;
-    if (!view) {
+    if (view) {
+      // 已經有場次：份數照現在的出缺席顯示（記錄時也會照這個重算）
+      const head = await classServings(classId, date);
+      if (head && head.whole && !session.combined) problem = wholeAbsentError(date, head).message;
+      else view = withServings(session, head);
+    } else {
       try {
         view = await buildSession(classId, date, req.user.uid);
       } catch (e) {
@@ -277,6 +373,7 @@ const getWeighQueue = async (req, res) => {
       menuReady,
       problem,
       servings: view ? view.servings : null,
+      absent: view ? Number(view.absent || 0) : 0,
       suppliedG: view ? suppliedOf(view) : null,
       dishes: dishList(view),
       tare,
@@ -349,6 +446,12 @@ const weighDish = async (req, res) => {
     let session = await loadSession(classId, date);
     const isNew = !session;
     if (!session) session = await buildSession(classId, date, req.user.uid);
+    else {
+      // 份數照現在的出缺席（開始記錄之後才登記的缺席也算進去）
+      const head = await classServings(classId, date);
+      if (head && head.whole) throw wholeAbsentError(date, head);
+      session = withServings(session, head);
+    }
 
     const suppliedG = suppliedOf(session);
     const ratio = suppliedG > 0 ? leftoverG / suppliedG : 0;
@@ -387,6 +490,10 @@ const weighDish = async (req, res) => {
     const sref = sessionRef(classId, date);
     const fields = {
       mode: 'combined',
+      servings: session.servings,
+      enrolled: session.enrolled ?? session.servings,
+      absent: Number(session.absent || 0),
+      dishes: session.dishes || {},
       suppliedG,
       combined,
       status: 'done',
@@ -490,6 +597,8 @@ const resetSession = async (req, res) => {
 };
 
 module.exports = {
+  refreshServings,
+  recordedDates,
   resetSession,
   getTodaySession,
   startSession,

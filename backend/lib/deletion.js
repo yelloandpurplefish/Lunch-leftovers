@@ -12,7 +12,7 @@
  * 管理員還要再輸入自己的密碼才會真的刪（見 adminRosterController）。只是暫時不讓人登入，請用「停用」。
  *
  * ## 帳號（purgeUser）
- *   刪掉    ESG 幣總帳、餐盤、任務／問卷、兌換、抽獎、家長簽到、問題回報、發給他的個人通知、
+ *   刪掉    ESG 幣總帳、餐盤、任務／問卷、兌換、抽獎、家長簽到、問題回報、發給他的個人通知、缺席登記、
  *           帳號保留表（帳號名稱可以重新使用）、帳號本身；餘額一併作廢
  *   學生    綁定他的家長帳號一起刪（家長帳號只為了這個孩子存在，一位學生只綁一位家長）
  *   待領取  還沒發出去的獎品把庫存補回（商品、獎池）
@@ -22,7 +22,7 @@
  * ## 班級（purgeClass）
  *   學生    一個一個照上面刪（含家長）
  *   老師等  帳號保留，班級清空
- *   刪掉    稱重場次、各菜剩餘量、這班秤的讀數、發給這班的公告、班級本身
+ *   刪掉    稱重場次、各菜剩餘量、這班秤的讀數、發給這班的公告、整班的缺席登記、班級本身
  *   秤      解除綁定（裝置保留，之後可以綁到別班）
  *
  * ## 不是一個 transaction
@@ -87,6 +87,7 @@ const USER_DATA = [
   { col: COL.notices, field: 'scope.userId', label: '個人通知' },
   // 家長分享物資的登記（含家長姓名）。已加入獎池的獎品留著：那是學校的東西，獎品上沒有家長的資料
   { col: COL.donations, field: 'parentUserId', label: '分享物資登記' },
+  { col: COL.absences, field: 'userId', label: '缺席登記' },
 ];
 
 /** 屬於一個班的資料（刪班級時一起刪）。 */
@@ -95,6 +96,8 @@ const CLASS_DATA = [
   { col: COL.dishLeftovers, field: 'classId', label: '各菜剩餘量紀錄' },
   { col: COL.deviceReadings, field: 'classId', label: '秤的讀數' },
   { col: COL.notices, field: 'scope.classId', label: '發給這班的公告' },
+  // 整班的缺席登記；學生個人的登記跟著帳號刪（上面 USER_DATA）
+  { col: COL.absences, field: 'wholeClassId', label: '整班缺席登記' },
 ];
 
 /** 把 [{label,count}] 依 label 加總、拿掉 0。 */

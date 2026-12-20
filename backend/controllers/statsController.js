@@ -117,7 +117,7 @@ const getLeftoverTrend = async (req, res) => {
       byClassDay.set(key, (byClassDay.get(key) || 0) + Number(x.leftoverG || 0));
     });
 
-    // 人均只算已完成紀錄的班：剩食 ÷ 份數（份數是開始紀錄時的班級人數）
+    // 人均只算已完成紀錄的班：剩食 ÷ 份數（份數＝那天的供餐人數＝班級人數 − 缺席，見 lib/attendance.js）
     const perDay = new Map();
     sessions.forEach((x) => {
       const cur = perDay.get(x.date) || { leftoverG: 0, servings: 0, done: 0, measuring: 0 };

@@ -8,12 +8,13 @@
 //   總覽     今天各班稱重與拍餐盤的進度，點班級直接進去
 //   班級     左邊選班 → 右邊是這班的全部：導師、午餐長、這天的稱重（含秤連不上時的手動輸入）、
 //            學生名冊與餐盤結果（可以直接更正）
+//   出缺席   登記學生請假或整班不吃午餐的日子（可以是未來）；某天各班的供餐人數；取消登記
 //   帳號     搜尋或依角色瀏覽 → 點一個人打開操作面板，依角色顯示能做的事
 //   設定／同步  發幣額度與建議攝取、打菜份量、剩食記錄方式、商城、抽獎獎池、廚餘桶皮重；Google 試算表同步
 //   資料檢查  一致性檢查與 ESG 餘額對帳
 //   獎勵     學生兌換與抽到的實體獎品：待處理 → 已發放；兌換可以取消並退幣
 //            家長分享的物資：確認收到 → 加入抽獎獎池（或婉拒）
-//   報表     Excel 匯出：團膳建議供應量、菜色喜好統計與建議
+//   報表     Excel 匯出：團膳建議供應量（一天或一週；可設定納入哪些班）、菜色喜好統計與建議
 //   公告     發布系統公告（全系統、年級、班級、個人，可含家長）與發布紀錄
 //   回報     系統問題回報：標記處理階段，已結案的從「全部」調出來
 //
@@ -77,6 +78,7 @@ async function refreshAdminActive() {
     if (tab === 'users') tasks.push(ensureClassList(true).then(() => loadUserPage()));
     if (tab === 'settings') tasks.push(loadCoinRules(), loadShopState(), loadBucketTare());
     if (tab === 'health') tasks.push(ensureClassList(true));
+    if (tab === 'attendance') tasks.push(loadAbsenceDay(), loadAbsenceUpcoming());
     if (adminState.drawerUserId) tasks.push(loadUserDrawer());
     await Promise.all(tasks);
 }
@@ -105,12 +107,18 @@ function resetAdminState() {
     document.querySelectorAll('.admin-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'overview'));
     document.querySelectorAll('.admin-pane').forEach((p) => p.classList.toggle('hidden', p.id !== 'adminPane-overview'));
     ['adminOverview', 'classPickerList', 'userResults', 'consistencyResult', 'balanceResult', 'userDrawerBody',
-        'adminRewardList', 'adminNoticeList', 'adminReportList', 'noticePublishResult']
+        'adminRewardList', 'adminNoticeList', 'adminReportList', 'noticePublishResult',
+        'absDayList', 'absUpcomingList', 'absResult']
         .forEach((id) => { const el = $id(id); if (el) el.textContent = ''; });
     const detail = $id('classDetail');
     if (detail) setHtml(detail, html`<p class="empty-state">從班級清單選一個班</p>`);
     const search = $id('userSearch');
     if (search) search.value = '';
+    const absClass = $id('absClass');
+    if (absClass) absClass.textContent = '';
+    const absStudents = $id('absStudents');
+    if (absStudents) setHtml(absStudents, html`<p class="field-hint">先選班級</p>`);
+    absState.classId = null;
 }
 
 async function adminTab(el) {
@@ -134,7 +142,8 @@ async function adminTab(el) {
         await loadBucketTare();
     }
     if (tab === 'rewards') await Promise.all([loadAdminRewards(), loadAdminDonations()]);
-    if (tab === 'exports') initExportDates();
+    if (tab === 'attendance') await loadAttendancePane();
+    if (tab === 'exports') { initExportDates(); await loadSupplyScope(); }
     if (tab === 'notices') await loadAdminNotices();
     if (tab === 'reports') await loadAdminReports();
     if (tab === 'health') {
@@ -531,7 +540,7 @@ async function loadClassWeighing() {
                ${data.tare && data.tare.ok ? html`，廚餘桶 ${data.tare.tareG} g` : html`，<strong>廚餘桶還沒設定空桶重</strong>`}`
         : '';
     setHtml(box, html`
-        <p class="field-hint">記錄方式：<strong>${data.modeLabel}</strong>${scaleLine}　供餐 ${data.servings} 份</p>
+        <p class="field-hint">記錄方式：<strong>${data.modeLabel}</strong>${scaleLine}　供餐 ${data.servings} 份${data.absent ? `（缺席 ${data.absent} 人）` : ''}</p>
         ${rec ? html`<p>這天全班剩食 <strong>${rec.leftoverG}</strong> g（人均 ${rec.perCapitaG === null ? '—' : rec.perCapitaG} g）
                 <small class="field-hint">${rec.methodLabel}・${fmtAt(rec.weighedAt)}</small></p>`
             : html`<p class="field-hint">這天還沒記錄。</p>`}
@@ -1277,6 +1286,149 @@ async function declineDonation(el) {
     if (d) await loadAdminDonations(); else el.disabled = false;
 }
 
+// ── 出缺席：學生請假、整班不吃午餐的日子（可以是未來）；團膳建議供應量依此扣人數 ──────────
+// 一筆登記＝一位學生（或整班）＋一段日期。請假提早結束就取消再登記較短的日期。
+
+const absState = { classId: null };
+const shortDate = (s) => String(s || '').slice(5).replace('-', '/');
+const absRange = (a) => (a.from === a.to ? shortDate(a.from) : `${shortDate(a.from)}–${shortDate(a.to)}`);
+const absWho = (a) => (a.whole ? '全班' : `${a.seatNo || '--'} ${a.displayName}`);
+
+async function loadAttendancePane() {
+    await ensureClassList();
+    const sel = $id('absClass');
+    if (sel) {
+        const keep = sel.value;
+        setHtml(sel, html`${opt('', '選擇班級…')}${html.join(adminState.classes.map((c) => opt(c.classId, c.label)))}`);
+        if (keep) sel.value = keep;
+    }
+    const t = todayStr();
+    ['absFrom', 'absTo', 'absDate'].forEach((id) => { const el = $id(id); if (el && !el.value) el.value = t; });
+    await Promise.all([loadAbsenceDay(), loadAbsenceUpcoming()]);
+}
+
+/** 選了班級：列出在籍學生給人勾。 */
+async function absClassChanged() {
+    const classId = ($id('absClass') || {}).value || '';
+    absState.classId = classId || null;
+    const box = $id('absStudents');
+    if (!box) return;
+    if (!classId) { setHtml(box, html`<p class="field-hint">先選班級</p>`); return; }
+    setHtml(box, html`<p class="field-hint">載入名單中...</p>`);
+    const d = await adminCall('GET', `/admin/classes/${encodeURIComponent(classId)}`, null, { quiet: true });
+    if (absState.classId !== classId) return;
+    const list = d ? d.students.filter((s) => s.isActive) : [];
+    if (!list.length) {
+        setHtml(box, html`<p class="field-hint">${d ? '這班沒有在籍的學生帳號；整班不吃請選「全班」。' : '載入失敗'}</p>`);
+        return;
+    }
+    setHtml(box, html`<div class="abs-student-grid">${html.join(list.map((s) => html`
+        <label class="abs-student"><input type="checkbox" value="${s.userId}"><span class="abs-seat">${s.seatNo || '--'}</span>${s.displayName}</label>`))}</div>`);
+    absScopeChanged();
+}
+
+function absScopeChanged() {
+    const whole = (document.querySelector('input[name="absScope"]:checked') || {}).value === 'class';
+    const box = $id('absStudents');
+    if (box) box.classList.toggle('hidden', whole);
+}
+
+/** 「從」改了而「到」比它早（或還沒填），把「到」拉到同一天。 */
+function absFromChanged() {
+    const from = $id('absFrom').value;
+    const to = $id('absTo');
+    if (from && (!to.value || to.value < from)) to.value = from;
+}
+
+async function createAbsence(el) {
+    const result = $id('absResult');
+    const say = (ok, text) => { result.className = 'verify-result ' + (ok ? 'ok' : 'error'); result.textContent = text; };
+    const classId = $id('absClass').value;
+    const from = $id('absFrom').value;
+    const to = $id('absTo').value || from;
+    const whole = (document.querySelector('input[name="absScope"]:checked') || {}).value === 'class';
+    const reason = ($id('absReason').value || '').trim();
+    if (!classId) return say(false, '請選班級');
+    if (!from) return say(false, '請選日期');
+    if (to < from) return say(false, '「到」不能早於「從」');
+    const userIds = whole ? [] : [...document.querySelectorAll('#absStudents input[type="checkbox"]:checked')].map((c) => c.value);
+    if (!whole && !userIds.length) return say(false, '請勾選缺席的學生，或選「全班」');
+    if (whole) {
+        const c = adminState.classes.find((x) => x.classId === classId);
+        const range = from === to ? from : `${from} 到 ${to}`;
+        if (!confirm(`登記 ${c ? c.label : classId} 全班 ${range} 都不在學校吃午餐？\n這幾天這班的團膳供應量會是 0。`)) return null;
+    }
+    el.disabled = true;
+    const d = await adminCall('POST', '/admin/absences', { classId, from, to, wholeClass: whole, userIds, reason }, { quiet: true });
+    el.disabled = false;
+    if (!d) { say(false, '沒有登記成功，請看右下角的訊息'); return null; }
+    say(true, '✅ ' + d.message);
+    document.querySelectorAll('#absStudents input[type="checkbox"]').forEach((c) => { c.checked = false; });
+    // 剛登記的日期直接顯示在「某天各班人數」
+    const day = $id('absDate');
+    if (day) day.value = from;
+    await Promise.all([loadAbsenceDay(), loadAbsenceUpcoming()]);
+    return null;
+}
+
+function absCancelBtn(a, classLabel) {
+    const label = `${classLabel ? classLabel + ' ' : ''}${absWho(a)} ${absRange(a)}`;
+    return html`<button class="link-btn" data-action="cancelAbsence" data-id="${a.id}" data-label="${label}">取消</button>`;
+}
+
+async function loadAbsenceDay() {
+    const box = $id('absDayList');
+    if (!box) return;
+    const date = ($id('absDate') || {}).value || todayStr();
+    setHtml(box, html`<p>載入中...</p>`);
+    const d = await adminCall('GET', `/admin/absences?date=${encodeURIComponent(date)}`, null, { quiet: true });
+    if (!d) { setHtml(box, html`<p>載入失敗</p>`); return; }
+    if (!d.classes.length) { setHtml(box, html`<p class="empty-state">還沒有班級</p>`); return; }
+    setHtml(box, html`<div class="table-scroll"><table class="data-table compact abs-table">
+        <thead><tr><th>班級</th><th class="num">班級人數</th><th class="num">缺席</th><th class="num">供餐人數</th><th>缺席的人</th></tr></thead>
+        <tbody>${html.join(d.classes.map((c) => html`
+            <tr class="${c.included ? (c.absent ? 'has-absent' : '') : 'inactive'}">
+                <td>${c.label}${c.included ? '' : html` <span class="badge badge-muted" title="不列在團膳建議供應量，全校合計也不算">不納入</span>`}</td>
+                <td class="num">${c.enrolled}</td>
+                <td class="num">${c.absent || ''}</td>
+                <td class="num"><strong>${c.servings}</strong></td>
+                <td>${html.join(c.absences.map((a) => html`<span class="abs-chip ${a.whole ? 'whole' : ''}">${absWho(a)}<small>${a.reason ? `${a.reason}・` : ''}${absRange(a)}</small>${absCancelBtn(a, c.label)}</span>`))}</td>
+            </tr>`))}
+            <tr class="total-row"><td>全校合計</td><td class="num">${d.totals.enrolled}</td><td class="num">${d.totals.absent || ''}</td><td class="num"><strong>${d.totals.servings}</strong></td><td></td></tr>
+        </tbody></table></div>`);
+}
+
+async function loadAbsenceUpcoming() {
+    const box = $id('absUpcomingList');
+    if (!box) return;
+    setHtml(box, html`<p>載入中...</p>`);
+    const d = await adminCall('GET', '/admin/absences/upcoming', null, { quiet: true });
+    if (!d) { setHtml(box, html`<p>載入失敗</p>`); return; }
+    const dl = $id('absReasonList');
+    if (dl && !dl.options.length) setHtml(dl, html.join((d.reasons || []).map((r) => html`<option value="${r}"></option>`)));
+    if (!d.absences.length) { setHtml(box, html`<p class="empty-state">今天以後沒有缺席登記</p>`); return; }
+    setHtml(box, html`<div class="table-scroll"><table class="data-table compact abs-upcoming">
+        <thead><tr><th>日期</th><th>班級</th><th>誰</th><th>原因</th><th>登記的人</th><th></th></tr></thead>
+        <tbody>${html.join(d.absences.map((a) => html`
+            <tr>
+                <td>${a.from === a.to ? a.from : html`${a.from}<br><small>到 ${a.to}</small>`}</td>
+                <td>${a.classLabel}</td>
+                <td>${a.whole ? html`<strong>全班</strong>` : absWho(a)}</td>
+                <td>${a.reason || ''}</td>
+                <td>${a.createdByName || ''}</td>
+                <td>${absCancelBtn(a, a.classLabel)}</td>
+            </tr>`))}</tbody></table></div>`);
+}
+
+async function cancelAbsence(el) {
+    if (!confirm(`取消「${el.dataset.label}」的缺席登記？\n整段日期都會取消；只要縮短就取消後再登記一次。`)) return null;
+    el.disabled = true;
+    const d = await adminCall('DELETE', `/admin/absences/${encodeURIComponent(el.dataset.id)}`);
+    if (!d) { el.disabled = false; return null; }
+    await Promise.all([loadAbsenceDay(), loadAbsenceUpcoming()]);
+    return null;
+}
+
 // ── 報表：Excel 匯出 ─────────────────────────────────────────────
 
 function initExportDates() {
@@ -1325,7 +1477,48 @@ async function downloadExport(path, resultId, fallbackName) {
 
 function exportSupply() {
     const date = ($id('exportSupplyDate') || {}).value || todayStr();
-    return downloadExport(`/admin/export/supply?date=${encodeURIComponent(date)}`, 'exportSupplyResult', `團膳建議供應量_${date}.xlsx`);
+    const week = (document.querySelector('input[name="exportSupplyRange"]:checked') || {}).value === 'week';
+    const end = (() => { const t = new Date(`${date}T00:00:00`); t.setDate(t.getDate() + 6); return t.toLocaleDateString('sv'); })();
+    return downloadExport(`/admin/export/supply?date=${encodeURIComponent(date)}&range=${week ? 'week' : 'day'}`, 'exportSupplyResult',
+        week ? `團膳建議供應量_${date}至${end}.xlsx` : `團膳建議供應量_${date}.xlsx`);
+}
+
+// 團膳建議供應量要列哪些班：勾選的班納入（預設全部），存在每個班級上
+
+async function loadSupplyScope() {
+    const box = $id('supplyScopeList');
+    if (!box) return;
+    const d = await adminCall('GET', '/admin/supply-scope', null, { quiet: true });
+    if (!d) { setHtml(box, html`<p class="field-hint">載入失敗</p>`); return; }
+    if (!d.classes.length) { setHtml(box, html`<p class="field-hint">還沒有班級</p>`); return; }
+    setHtml(box, html`<div class="abs-student-grid">${html.join(d.classes.map((c) => html`
+        <label class="abs-student scope-class"><input type="checkbox" value="${c.classId}" ${c.included ? 'checked' : ''} data-change="supplyScopeCount"><span>${c.label}</span><small class="abs-seat">${c.enrolled} 人</small></label>`))}</div>`);
+    supplyScopeCount();
+}
+
+function supplyScopeCount() {
+    const boxes = [...document.querySelectorAll('#supplyScopeList input[type="checkbox"]')];
+    const on = boxes.filter((b) => b.checked).length;
+    const sum = $id('supplyScopeSummary');
+    if (sum) sum.textContent = boxes.length ? `（${on === boxes.length ? '全部' : `${on}/${boxes.length} 班`}納入）` : '';
+}
+
+function supplyScopeAll(el) {
+    const on = el.dataset.on === '1';
+    document.querySelectorAll('#supplyScopeList input[type="checkbox"]').forEach((b) => { b.checked = on; });
+    supplyScopeCount();
+}
+
+async function saveSupplyScope(el) {
+    const ids = [...document.querySelectorAll('#supplyScopeList input[type="checkbox"]:checked')].map((b) => b.value);
+    const result = $id('supplyScopeResult');
+    if (!ids.length) { result.className = 'verify-result error'; result.textContent = '至少要納入一個班'; return; }
+    el.disabled = true;
+    const d = await adminCall('PUT', '/admin/supply-scope', { includedClassIds: ids }, { quiet: true });
+    el.disabled = false;
+    result.className = 'verify-result ' + (d ? 'ok' : 'error');
+    result.textContent = d ? '✅ ' + d.message : '沒有儲存成功，請看右下角的訊息';
+    if (d) await loadSupplyScope();
 }
 
 function exportPreferences() {
@@ -1528,6 +1721,15 @@ Object.assign(ACTION_HANDLERS, {
     stockDonation: (el) => stockDonation(el),
     declineDonation: (el) => declineDonation(el),
     exportSupply: () => exportSupply(),
+    supplyScopeCount: () => supplyScopeCount(),
+    supplyScopeAll: (el) => supplyScopeAll(el),
+    saveSupplyScope: (el) => saveSupplyScope(el),
+    absClassChanged: () => absClassChanged(),
+    absScopeChanged: () => absScopeChanged(),
+    absFromChanged: () => absFromChanged(),
+    createAbsence: (el) => createAbsence(el),
+    loadAbsenceDay: () => loadAbsenceDay(),
+    cancelAbsence: (el) => cancelAbsence(el),
     exportPreferences: () => exportPreferences(),
     syncNoticeScope: () => syncNoticeScope(),
     publishNotice: () => publishNotice(),

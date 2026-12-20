@@ -1523,7 +1523,7 @@ function renderWeighQueue(data) {
         return;
     }
     const menu = html`<p class="weigh-menu">今天的菜：${html.join((data.dishes || []).map((d) => d.dishName), '、')}</p>
-        <p class="field-hint">供餐 ${data.servings} 份（約 ${kgText(data.suppliedG)} 公斤）　·　記錄方式：<strong>${data.modeLabel}</strong></p>`;
+        <p class="field-hint">供餐 ${data.servings} 份${data.absent ? `（缺席 ${data.absent} 人）` : ''}（約 ${kgText(data.suppliedG)} 公斤）　·　記錄方式：<strong>${data.modeLabel}</strong></p>`;
     const rec = data.recorded;
     if (rec && !data.remeasure) {
         setHtml(box, html`${menu}${recordedCard(rec, data.previous, data.date)}

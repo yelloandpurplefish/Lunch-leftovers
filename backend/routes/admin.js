@@ -4,6 +4,7 @@
  *
  *   班級與帳號        controllers/adminRosterController.js
  *   參數、同步、商城、皮重  controllers/adminController.js
+ *   出缺席            controllers/absenceController.js（人數算法在 lib/attendance.js）
  *   資料檢查          lib/consistency.js
  *   稱重（任何班、手動輸入、重設）走 /api/record?classId=…，餐盤更正走這裡的 /users/:id/plates
  */
@@ -22,6 +23,7 @@ const rewardCtl = require('../controllers/rewardController');
 const poolCtl = require('../controllers/lotteryPoolController');
 const donationCtl = require('../controllers/donationController');
 const exportCtl = require('../controllers/exportController');
+const absenceCtl = require('../controllers/absenceController');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { ROLES } = require('../config/schema');
 const { createReauthLimiter } = require('../lib/rateLimit');
@@ -83,8 +85,16 @@ router.patch('/rewards/:kind/:id', ...adminOnly, rewardCtl.handleReward);
 // 家長分享的物資：確認收到 → 加入抽獎獎池（或婉拒）
 router.get('/donations', ...adminOnly, donationCtl.listDonations);
 router.patch('/donations/:id', ...adminOnly, donationCtl.handleDonation);
-// 報表（Excel）：團膳建議供應量、菜色喜好統計
+// 出缺席：登記哪些學生（或整班）哪幾天不吃午餐，可以是未來的日期；團膳建議供應量依此扣人數
+router.get('/absences', ...adminOnly, absenceCtl.dayView);
+router.get('/absences/upcoming', ...adminOnly, absenceCtl.listUpcoming);
+router.post('/absences', ...adminOnly, absenceCtl.createAbsences);
+router.delete('/absences/:id', ...adminOnly, absenceCtl.deleteAbsence);
+// 報表（Excel）：團膳建議供應量（一天或一週）、菜色喜好統計
 router.get('/export/supply', ...adminOnly, exportCtl.exportSupply);
+// 團膳建議供應量要列哪些班（預設全部納入）
+router.get('/supply-scope', ...adminOnly, exportCtl.getSupplyScope);
+router.put('/supply-scope', ...adminOnly, exportCtl.setSupplyScope);
 router.get('/export/preferences', ...adminOnly, exportCtl.exportPreferences);
 router.get('/bucket-tare', ...adminOnly, getBucketTare);
 router.post('/bucket-tare/measure', ...adminOnly, measureBucketTare);

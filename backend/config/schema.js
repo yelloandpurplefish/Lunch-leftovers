@@ -55,6 +55,13 @@ const COL = {
    * 一筆一份登記；加入獎池後 lottery_prizes 那一筆記著 donationId。
    */
   donations: 'donations',
+
+  /**
+   * 出缺席：哪位學生（或整班）哪幾天不在學校吃午餐，可以登記未來的日期。
+   * 一筆一位學生（或一整班）＋一段日期；格式與算法見 lib/attendance.js。
+   * 團膳建議供應量依這裡扣掉缺席的人。
+   */
+  absences: 'absences',
 };
 
 // ── 角色 ────────────────────────────────────────────────────────────
@@ -324,6 +331,18 @@ const RECORD = {
   INPUT_MODES: { scale: '物聯網秤', manual: '手動輸入' },
 };
 
+/** 出缺席登記的限制（見 controllers/absenceController.js）。 */
+const ABSENCE = {
+  /** 一次登記最長幾天（含頭含尾）。更長的請把帳號停用。 */
+  maxDays: 180,
+  /** 日期最遠能登記到今天前後幾天。 */
+  maxOffsetDays: 366,
+  /** 原因最多幾個字（可不填）。 */
+  reasonMax: 20,
+  /** 面板上的原因建議（只是選項，也可以自己打）。 */
+  reasons: ['病假', '事假', '公假', '校外教學', '畢業旅行'],
+};
+
 // ── 決定性 doc id（天然防重複）──────────────────────────────────────
 const ids = {
   /** 一位家長一天只能簽到一次 */
@@ -373,5 +392,6 @@ module.exports = {
   SLOT_CATEGORY,
   SERVING,
   RECORD,
+  ABSENCE,
   ids,
 };

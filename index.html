@@ -518,6 +518,7 @@
         <nav class="admin-tabs" aria-label="管理員功能">
             <button data-action="adminTab" data-tab="overview" class="admin-tab active">總覽</button>
             <button data-action="adminTab" data-tab="classes" class="admin-tab">班級</button>
+            <button data-action="adminTab" data-tab="attendance" class="admin-tab">出缺席</button>
             <button data-action="adminTab" data-tab="users" class="admin-tab">帳號</button>
             <button data-action="adminTab" data-tab="settings" class="admin-tab">設定</button>
             <button data-action="adminTab" data-tab="sync" class="admin-tab">同步</button>
@@ -555,6 +556,53 @@
                     <p class="empty-state">從班級清單選一個班</p>
                 </section>
             </div>
+        </div>
+
+        <!-- 出缺席：學生請假、整班校外教學這類不在學校吃午餐的日子（可以登記未來的日期）；團膳建議供應量依此扣人數 -->
+        <div class="admin-pane hidden" id="adminPane-attendance">
+            <section class="admin-section">
+                <h3>🗓️ 登記缺席</h3>
+                <p class="field-hint">學生請假、整班校外教學這類不在學校吃午餐的日子登記在這裡，<strong>可以登記未來的日期</strong>。
+                    「報表」的團膳建議供應量會扣掉缺席的人。</p>
+                <div class="form-row">
+                    <label for="absClass">班級</label>
+                    <select id="absClass" data-change="absClassChanged"></select>
+                </div>
+                <div class="form-row">
+                    <label for="absFrom">從</label>
+                    <input type="date" id="absFrom" data-change="absFromChanged">
+                    <label for="absTo">到</label>
+                    <input type="date" id="absTo">
+                    <span class="field-hint">只請一天就兩格同一天</span>
+                </div>
+                <div class="form-row" role="radiogroup" aria-label="缺席的是誰">
+                    <label><input type="radio" name="absScope" value="students" checked data-change="absScopeChanged"> 勾選學生</label>
+                    <label><input type="radio" name="absScope" value="class" data-change="absScopeChanged"> 全班（校外教學、畢業旅行…）</label>
+                </div>
+                <div id="absStudents" class="abs-students"><p class="field-hint">先選班級</p></div>
+                <div class="form-row">
+                    <label for="absReason">原因</label>
+                    <input type="text" id="absReason" maxlength="20" list="absReasonList" placeholder="可不填，例如病假">
+                    <datalist id="absReasonList"></datalist>
+                    <button data-action="createAbsence">登記</button>
+                </div>
+                <p id="absResult" class="verify-result"></p>
+            </section>
+            <section class="admin-section">
+                <h3>👥 某天各班人數</h3>
+                <p class="field-hint">團膳建議供應量就是照這裡的「供餐人數」算的，這也是人均剩食的分母。
+                    沒有納入供應範圍的班標「不納入」，全校合計不算它。</p>
+                <div class="form-row">
+                    <label for="absDate">日期</label>
+                    <input type="date" id="absDate" data-change="loadAbsenceDay">
+                </div>
+                <div id="absDayList"></div>
+            </section>
+            <section class="admin-section">
+                <h3>📋 今天以後的缺席登記</h3>
+                <p class="field-hint">請假提早結束：先取消，再登記較短的日期。</p>
+                <div id="absUpcomingList"></div>
+            </section>
         </div>
 
         <!-- 帳號：搜尋或依角色瀏覽 → 點一個人開啟操作面板 -->
@@ -794,14 +842,31 @@
         <div class="admin-pane hidden" id="adminPane-exports">
             <section class="admin-section">
                 <h3>🍱 團膳建議供應量（Excel）</h3>
-                <p class="field-hint">依每位學生的體位算出每班、全校每道菜要準備多少，給團膳業者叫餐參考。
+                <p class="field-hint">逐班列出每道菜要準備多少（最後是全校合計），給團膳業者叫餐參考。
+                    人數扣掉「出缺席」登記的缺席，可以先登記、再匯出未來的總表。
                     主食每人 180 公克，其他菜一匙 150 公克（兩個數字在「設定」可調）；兩道副菜依體位增減半匙，湯以碗數表示。</p>
                 <div class="form-row">
-                    <label for="exportSupplyDate">菜單日期</label>
+                    <label for="exportSupplyDate">日期</label>
                     <input type="date" id="exportSupplyDate">
+                    <label><input type="radio" name="exportSupplyRange" value="day" checked> 只匯出這一天</label>
+                    <label><input type="radio" name="exportSupplyRange" value="week"> 這一天起一週（7 天，一個總表）</label>
                     <button data-action="exportSupply">⬇️ 下載 Excel</button>
                 </div>
+                <p class="field-hint">檔名帶日期，例如 團膳建議供應量_2026-12-21.xlsx；一週是 團膳建議供應量_2026-12-21至2026-12-27.xlsx。</p>
                 <p id="exportSupplyResult" class="verify-result"></p>
+
+                <details class="inline-details" id="supplyScopeBox">
+                    <summary>納入的班級 <span id="supplyScopeSummary" class="field-hint"></span></summary>
+                    <p class="field-hint">勾選的班才會列在團膳建議供應量裡，「出缺席」的全校合計也只算這些班。
+                        新建的班預設納入。</p>
+                    <div id="supplyScopeList"><p class="field-hint">載入中...</p></div>
+                    <div class="sync-actions">
+                        <button class="secondary-btn small" data-action="supplyScopeAll" data-on="1">全選</button>
+                        <button class="secondary-btn small" data-action="supplyScopeAll" data-on="0">全不選</button>
+                        <button class="small" data-action="saveSupplyScope">儲存範圍</button>
+                    </div>
+                    <p id="supplyScopeResult" class="verify-result"></p>
+                </details>
             </section>
             <section class="admin-section">
                 <h3>📝 菜色喜好統計與建議（Excel）</h3>

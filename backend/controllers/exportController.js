@@ -1,16 +1,20 @@
 /**
  * 管理員報表（Excel）。
  *
- *   GET /api/admin/export/supply?date=YYYY-MM-DD
- *       團膳業者的建議供應量：依每位學生的體位，算出每班、全校每道菜要準備多少。
- *       規則同今日菜單的建議打菜量（lib/serving.js）：
+ *   GET /api/admin/export/supply?date=YYYY-MM-DD&range=day|week
+ *       團膳業者的建議供應量。range=day（預設）只算這一天；range=week 算這一天起連續 7 天，一個檔案。
+ *       只列「納入範圍」的班（GET｜PUT /api/admin/supply-scope 設定，預設全部納入）。
+ *       人數＝班級人數扣掉那天登記的缺席（管理員面板「出缺席」，見 lib/attendance.js）；
+ *       整班缺席的班照樣列出，供應量是 0，備註寫原因。
+ *       份量規則同今日菜單的建議打菜量（lib/serving.js）：
  *         主食每人 stapleG 公克（預設 180 g）；其他菜一匙 scoopG 公克（預設 150 g）；
- *         兩道副菜依體位增減半匙；湯每人一碗（以碗數表示）。
+ *         兩道副菜依體位增減半匙（只算有來吃的學生的體位）；湯每人一碗（以碗數表示）。
+ *       檔名帶日期：團膳建議供應量_2026-12-21.xlsx；一週是 團膳建議供應量_2026-12-21至2026-12-27.xlsx
  *
  *   GET /api/admin/export/preferences?since=&until=
  *       學生的菜色喜好統計（每日菜色問卷）與菜色建議。建議的判斷規則寫在檔案的「說明」工作表。
  *
- * 只有班級彙總與菜色彙總，沒有學生姓名、學號；不喜歡的原因只標日期與班級。
+ * 只有班級彙總與菜色彙總，沒有學生姓名、學號；缺席只寫人數與原因，不寫是誰。
  */
 const { db } = require('../config/firebase');
 const { COL, ROLES, MENU_SLOTS, SLOT_LABEL, STATS } = require('../config/schema');
@@ -20,6 +24,7 @@ const { getDayMenu } = require('../lib/dailyMenu');
 const { intakeAdvice, UNDERWEIGHT, NORMAL, OVERWEIGHT } = require('../lib/bmi');
 const { amountFor, amountText } = require('../lib/serving');
 const { classLabel } = require('../lib/roster');
+const { schoolClasses, inSupplyScope, absencesOn, headcounts, absenceNote } = require('../lib/attendance');
 const { buildXlsx, sendXlsx } = require('../lib/xlsx');
 
 const bad = (res, status, message) => res.status(status).json({ success: false, message });
@@ -27,144 +32,376 @@ const round = (v, d = 1) => Math.round(Number(v) * 10 ** d) / 10 ** d;
 const byLabel = (a, b) => a.label.localeCompare(b.label, 'zh-Hant', { numeric: true });
 const UNKNOWN = '無體位資料';
 const CATEGORIES = [NORMAL, OVERWEIGHT, UNDERWEIGHT];
+const labelOf = (c) => classLabel(c.grade, c.name) || c.id;
+const WEEK_DAYS = 7;
+const weekday = (d) => '日一二三四五六'[new Date(`${d}T00:00:00Z`).getUTCDay()];
+const md = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
 
-/** 管理員所在學校的班級（沒有 schoolId 的資料一律算進來，跟年級統計同一套規則）。 */
-async function schoolClasses(req) {
-  const schoolId = req.user.schoolId || null;
-  return (await db.collection(COL.classes).get()).docs
-    .map((d) => ({ id: d.id, ...d.data() }))
-    .filter((c) => !schoolId || (c.schoolId || null) === schoolId);
+// ── 團膳建議供應量：範圍 ────────────────────────────────────────────
+
+/** GET /api/admin/supply-scope — 本校每班有沒有納入團膳建議供應量。 */
+const getSupplyScope = async (req, res) => {
+  try {
+    const [classes, studentsSnap] = await Promise.all([
+      schoolClasses(req.user.schoolId || null),
+      db.collection(COL.users).where('role', '==', ROLES.STUDENT).select('classId', 'isActive').get(),
+    ]);
+    const roster = new Map();
+    studentsSnap.docs.forEach((d) => {
+      const u = d.data();
+      if (u.isActive !== false) roster.set(u.classId, (roster.get(u.classId) || 0) + 1);
+    });
+    const rows = classes.map((c) => ({
+      classId: c.id, label: labelOf(c), grade: c.grade || '',
+      enrolled: Math.max(Number(c.headcount) || 0, roster.get(c.id) || 0),
+      included: inSupplyScope(c),
+    })).sort(byLabel);
+    return res.status(200).json({ success: true, classes: rows });
+  } catch (error) {
+    console.error('取得供應範圍失敗:', error);
+    return bad(res, 500, '取得供應範圍失敗');
+  }
+};
+
+/** PUT /api/admin/supply-scope  body: { includedClassIds: [...] } — 沒列到的本校班級就是不納入。 */
+const setSupplyScope = async (req, res) => {
+  try {
+    const ids = req.body && req.body.includedClassIds;
+    if (!Array.isArray(ids)) return bad(res, 400, '請給 includedClassIds（陣列）');
+    const want = new Set(ids.map(String));
+    const classes = await schoolClasses(req.user.schoolId || null);
+    const known = new Set(classes.map((c) => c.id));
+    const unknown = [...want].filter((id) => !known.has(id));
+    if (unknown.length) return bad(res, 400, `有 ${unknown.length} 個班級不存在，請重新整理`);
+    if (!want.size) return bad(res, 400, '至少要納入一個班');
+    const batch = db.batch();
+    let changed = 0;
+    classes.forEach((c) => {
+      const excluded = !want.has(c.id);
+      if ((c.supplyExcluded === true) === excluded) return;
+      batch.update(db.collection(COL.classes).doc(c.id), { supplyExcluded: excluded });
+      changed += 1;
+    });
+    if (changed) await batch.commit();
+    const out = classes.length - want.size;
+    return res.status(200).json({
+      success: true, changed,
+      message: `已更新範圍：納入 ${want.size} 班${out ? `，不納入 ${out} 班` : '（全部納入）'}`,
+    });
+  } catch (error) {
+    console.error('更新供應範圍失敗:', error);
+    return bad(res, 500, '更新供應範圍失敗');
+  }
+};
+
+// ── 團膳建議供應量：計算 ────────────────────────────────────────────
+
+/**
+ * 一天的供應量。classes 只傳納入範圍的班。
+ * 回傳 { date, served, note, dishes, classRows, isBowls(slot), qty(slot,row), total(fn) }；
+ * 不供餐的日子 served=false、classRows 空。
+ */
+function daySupply({ date, menu, settings, classes, students, absences }) {
+  const serving = settings.serving || {};
+  const opts = { scoopG: serving.scoopG, stapleG: serving.stapleG };
+  const isBowls = (slot) => (amountFor(slot, null, opts) || {}).unit === 'bowls';
+  if (!menu.served || !menu.dishes.length) {
+    return { date, served: false, note: menu.note || '', dishes: [], classRows: [], opts, isBowls };
+  }
+  const dishes = menu.dishes.filter((d) => MENU_SLOTS.includes(d.slot));
+  const heads = headcounts(classes, students, absences);
+
+  // 每班有來吃的學生各體位幾人（缺席的不算）
+  const counts = new Map(classes.map((c) => [c.id, { [NORMAL]: 0, [OVERWEIGHT]: 0, [UNDERWEIGHT]: 0 }]));
+  students.forEach((u) => {
+    if (u.isActive === false || !counts.has(u.classId)) return;
+    const h = heads.get(u.classId);
+    if (h.whole || h.absentees.has(u.id)) return;
+    const cat = intakeAdvice(u, settings).category;
+    if (CATEGORIES.includes(cat)) counts.get(u.classId)[cat] += 1;
+  });
+
+  // 某體位某道菜每人幾公克（湯回 null，用碗數）
+  const perPerson = (slot, cat) => amountFor(slot, cat === UNKNOWN ? null : cat, opts);
+
+  const classRows = classes.map((c) => {
+    const h = heads.get(c.id);
+    const k = counts.get(c.id);
+    const known = k[NORMAL] + k[OVERWEIGHT] + k[UNDERWEIGHT];
+    // 名冊上沒有帳號的人（班級人數比名冊多）和沒有身高體重的人，都照一般份量
+    const groups = { ...k, [UNKNOWN]: Math.max(0, h.servings - known) };
+    const amounts = {};
+    dishes.forEach((d) => {
+      let grams = 0;
+      let bowls = 0;
+      [...CATEGORIES, UNKNOWN].forEach((cat) => {
+        const a = perPerson(d.slot, cat);
+        if (!a || !groups[cat]) return;
+        if (a.unit === 'bowls') bowls += a.amount * groups[cat];
+        else grams += a.grams * groups[cat];
+      });
+      amounts[d.slot] = { grams: round(grams, 0), bowls };
+    });
+    return {
+      classId: c.id, label: labelOf(c), grade: c.grade || '',
+      enrolled: h.enrolled, absent: h.absent, servings: h.servings, note: absenceNote(h), groups, amounts,
+    };
+  }).filter((r) => r.enrolled > 0).sort(byLabel);
+
+  return { date, served: true, note: menu.note || '', dishes, classRows, opts, isBowls };
 }
 
-// ── 團膳建議供應量 ──────────────────────────────────────────────────
+const qtyOf = (day, slot, r) => {
+  const a = r.amounts[slot];
+  if (!a) return null;
+  return day.isBowls(slot) ? a.bowls : a.grams;
+};
+const sumRows = (rows, fn) => rows.reduce((a, r) => a + (fn(r) || 0), 0);
+
+/** 說明工作表共用的幾行。 */
+function ruleLines(opts, excluded) {
+  return [
+    ['供餐人數＝班級人數 − 缺席。班級人數以班級設定為準；名冊上的在籍學生比班級人數多時，用名冊人數。'],
+    ['缺席依管理員面板「出缺席」的登記（可以登記未來的日期）；整班缺席的班供應量是 0，備註寫原因。匯出之後才登記或取消的缺席不會反映在這份檔案，請重新匯出。'],
+    [excluded.length
+      ? `只列納入範圍的班（管理員面板「報表」設定）。這次沒有納入：${excluded.join('、')}。`
+      : '納入範圍：全部的班（管理員面板「報表」可以設定不納入的班）。'],
+    [`主食每人 ${opts.stapleG || 180} 公克；其他菜一匙 ${opts.scoopG || 150} 公克（管理員面板「設定」可調）。`],
+    ['主菜、蔬菜每人 1 匙；湯每人 1 碗（以碗數表示）。'],
+    ['兩道副菜每人 1 匙，依體位增減半匙：過重少半匙、過輕多半匙（只算有來吃的學生）。其他菜不依體位增減。'],
+    ['體位依衛福部「兒童及青少年生長身體質量指數建議值」（102.06.11），依年齡、性別判定；查不到年齡或性別時用管理員面板設定的界線。'],
+    [`沒有身高體重資料的學生、班級人數比名冊多出來的人（${UNKNOWN}），照一般份量。`],
+    ['這是建議量，沒有算進打菜損耗；實際叫餐量請依往年經驗加減。'],
+  ];
+}
+
+/** 一天：供應總表、全校總量、各班體位、說明。 */
+function daySheets(day, excluded) {
+  const { date, dishes, classRows, opts } = day;
+  const total = (fn) => sumRows(classRows, fn);
+  const colTitle = (d) => `${SLOT_LABEL[d.slot]}　${d.name}（${day.isBowls(d.slot) ? '碗' : 'g'}）`;
+  const dishTotal = (d) => total((r) => qtyOf(day, d.slot, r));
+  const groupTotal = (cat) => total((r) => r.groups[cat]);
+  const enrolledTotal = total((r) => r.enrolled);
+  const absentTotal = total((r) => r.absent);
+  const servingsTotal = total((r) => r.servings);
+
+  const summaryRows = dishes.map((d) => {
+    const n = amountFor(d.slot, null, opts);
+    const o = amountFor(d.slot, OVERWEIGHT, opts);
+    const u = amountFor(d.slot, UNDERWEIGHT, opts);
+    const bowls = n.unit === 'bowls';
+    const sum = dishTotal(d);
+    return [
+      SLOT_LABEL[d.slot], d.name, amountText(n), amountText(o), amountText(u),
+      bowls ? null : n.grams, sum, bowls ? '碗' : '公克', bowls ? null : round(sum / 1000, 2),
+    ];
+  });
+
+  return [
+    {
+      name: '供應總表',
+      columns: [
+        { header: '班級', width: 10 }, { header: '班級人數', width: 9 }, { header: '缺席', width: 7 },
+        { header: '供餐人數', width: 9 },
+        ...dishes.map((d) => ({ header: colTitle(d), width: 18 })),
+        { header: '備註', width: 26, wrap: true },
+      ],
+      rows: [
+        ...classRows.map((r) => [r.label, r.enrolled, r.absent, r.servings, ...dishes.map((d) => qtyOf(day, d.slot, r)), r.note]),
+        { bold: true, values: ['全校合計', enrolledTotal, absentTotal, servingsTotal, ...dishes.map(dishTotal), ''] },
+        ['換算公斤', null, null, null, ...dishes.map((d) => (day.isBowls(d.slot) ? null : round(dishTotal(d) / 1000, 2))), ''],
+        [],
+        [`菜單日期 ${date}（${weekday(date)}）`],
+      ],
+    },
+    {
+      name: '全校總量',
+      columns: [
+        { header: '欄位', width: 8 }, { header: '菜色', width: 16 },
+        { header: '每人（一般）', width: 12 }, { header: '過重', width: 10 }, { header: '過輕', width: 10 },
+        { header: '一般每人公克', width: 12 }, { header: '全校建議總量', width: 14 }, { header: '單位', width: 8 },
+        { header: '換算公斤', width: 10 },
+      ],
+      rows: [
+        ...summaryRows,
+        [],
+        { values: ['日期', date], bold: true },
+        ['班級人數', null, enrolledTotal],
+        ['缺席', null, absentTotal],
+        ['供餐人數', null, servingsTotal],
+        ['體位正常', null, groupTotal(NORMAL)],
+        ['過重', null, groupTotal(OVERWEIGHT)],
+        ['過輕', null, groupTotal(UNDERWEIGHT)],
+        [UNKNOWN, null, groupTotal(UNKNOWN), '（照一般份量）'],
+      ],
+    },
+    {
+      name: '各班體位',
+      columns: [
+        { header: '班級', width: 10 }, { header: '供餐人數', width: 9 },
+        { header: '體位正常', width: 9 }, { header: '過重', width: 7 }, { header: '過輕', width: 7 }, { header: UNKNOWN, width: 11 },
+      ],
+      rows: [
+        ...classRows.map((r) => [r.label, r.servings, r.groups[NORMAL], r.groups[OVERWEIGHT], r.groups[UNDERWEIGHT], r.groups[UNKNOWN]]),
+        { bold: true, values: ['合計', servingsTotal, groupTotal(NORMAL), groupTotal(OVERWEIGHT), groupTotal(UNDERWEIGHT), groupTotal(UNKNOWN)] },
+      ],
+    },
+    {
+      name: '說明',
+      columns: [{ header: '團膳建議供應量怎麼算', width: 100, wrap: true }],
+      freeze: false,
+      rows: [
+        [`菜單日期：${date}（${weekday(date)}）`],
+        ['「供應總表」逐班列出每道菜的建議量，最後是全校合計；湯以碗數表示，其他以公克表示。'],
+        ...ruleLines(opts, excluded),
+      ],
+    },
+  ];
+}
+
+/**
+ * 一週：一週總表（每天每班一列，每天有當日合計，最後是一週合計）、每日合計、各班每日人數、說明。
+ * 每天的菜不一樣，所以欄位用菜單欄位（主食、主菜…），菜名寫在當日合計那一列的備註與「每日合計」。
+ */
+function weekSheets(days, excluded) {
+  const first = days[0];
+  const last = days[days.length - 1];
+  const served = days.filter((d) => d.served);
+  const opts = first.opts;
+  const unit = (slot) => (first.isBowls(slot) ? '碗' : 'g');
+  const slotCols = MENU_SLOTS.map((slot) => ({ header: `${SLOT_LABEL[slot]}（${unit(slot)}）`, width: 12 }));
+  const dayLabel = (d) => `${d.date}（${weekday(d.date)}）`;
+  const menuText = (d) => d.dishes.map((x) => x.name).join('、');
+  const dayTotal = (d, fn) => sumRows(d.classRows, fn);
+  const slotTotal = (d, slot) => (d.dishes.some((x) => x.slot === slot) ? dayTotal(d, (r) => qtyOf(d, slot, r)) : null);
+  const weekSlot = (slot) => served.reduce((a, d) => a + (slotTotal(d, slot) || 0), 0);
+  const weekOf = (f) => served.reduce((a, d) => a + dayTotal(d, (r) => r[f]), 0);
+
+  const mainRows = [];
+  days.forEach((d) => {
+    if (!d.served) {
+      mainRows.push([d.date, weekday(d.date), d.note || '不供餐', null, null, null, ...MENU_SLOTS.map(() => null), '']);
+      return;
+    }
+    d.classRows.forEach((r) => {
+      mainRows.push([d.date, weekday(d.date), r.label, r.enrolled, r.absent, r.servings,
+        ...MENU_SLOTS.map((slot) => qtyOf(d, slot, r)), r.note]);
+    });
+    mainRows.push({
+      bold: true,
+      values: [d.date, weekday(d.date), '當日合計', dayTotal(d, (r) => r.enrolled), dayTotal(d, (r) => r.absent),
+        dayTotal(d, (r) => r.servings), ...MENU_SLOTS.map((slot) => slotTotal(d, slot)), menuText(d)],
+    });
+  });
+  mainRows.push({
+    bold: true,
+    values: [`${first.date} 到 ${last.date}`, '', '一週合計', null, weekOf('absent'), weekOf('servings'),
+      ...MENU_SLOTS.map((slot) => weekSlot(slot)), `供餐 ${served.length} 天（人數欄是人次）`],
+  });
+  mainRows.push(['', '', '換算公斤', null, null, null,
+    ...MENU_SLOTS.map((slot) => (first.isBowls(slot) ? null : round(weekSlot(slot) / 1000, 2))), '']);
+
+  // 各班每天的供餐人數（不供餐的日子空白）
+  const classes = new Map();
+  served.forEach((d) => d.classRows.forEach((r) => { if (!classes.has(r.classId)) classes.set(r.classId, r.label); }));
+  const classList = [...classes.entries()].map(([id, label]) => ({ id, label })).sort(byLabel);
+  const servingsOn = (d, id) => {
+    if (!d.served) return null;
+    const r = d.classRows.find((x) => x.classId === id);
+    return r ? r.servings : null;
+  };
+
+  return [
+    {
+      name: '一週總表',
+      columns: [
+        { header: '日期', width: 11 }, { header: '星期', width: 5 }, { header: '班級', width: 10 },
+        { header: '班級人數', width: 9 }, { header: '缺席', width: 7 }, { header: '供餐人數', width: 9 },
+        ...slotCols,
+        { header: '備註', width: 34, wrap: true },
+      ],
+      rows: mainRows,
+    },
+    {
+      name: '每日合計',
+      columns: [
+        { header: '日期', width: 11 }, { header: '星期', width: 5 }, { header: '菜單', width: 40, wrap: true },
+        { header: '供餐人數', width: 9 }, ...slotCols,
+      ],
+      rows: [
+        ...days.map((d) => (d.served
+          ? [d.date, weekday(d.date), menuText(d), dayTotal(d, (r) => r.servings), ...MENU_SLOTS.map((slot) => slotTotal(d, slot))]
+          : [d.date, weekday(d.date), d.note || '不供餐', null, ...MENU_SLOTS.map(() => null)])),
+        { bold: true, values: ['一週合計', '', `供餐 ${served.length} 天`, weekOf('servings'), ...MENU_SLOTS.map((slot) => weekSlot(slot))] },
+        ['換算公斤', '', '', null, ...MENU_SLOTS.map((slot) => (first.isBowls(slot) ? null : round(weekSlot(slot) / 1000, 2)))],
+      ],
+    },
+    {
+      name: '各班人數',
+      columns: [
+        { header: '班級', width: 10 },
+        ...days.map((d) => ({ header: `${md(d.date)}（${weekday(d.date)}）`, width: 9 })),
+        { header: '一週人次', width: 9 },
+      ],
+      rows: [
+        ...classList.map((c) => {
+          const per = days.map((d) => servingsOn(d, c.id));
+          return [c.label, ...per, per.reduce((a, v) => a + (v || 0), 0)];
+        }),
+        {
+          bold: true,
+          values: ['合計', ...days.map((d) => (d.served ? dayTotal(d, (r) => r.servings) : null)), weekOf('servings')],
+        },
+      ],
+    },
+    {
+      name: '說明',
+      columns: [{ header: '團膳建議供應量（一週）怎麼算', width: 100, wrap: true }],
+      freeze: false,
+      rows: [
+        [`期間：${dayLabel(first)} 到 ${dayLabel(last)}，共 ${days.length} 天，其中供餐 ${served.length} 天。`],
+        ['「一週總表」每天每班一列，每天最後是當日合計（備註寫那天的菜），檔案最後是一週合計；每天的菜不同，欄位用菜單欄位（主食、主菜…）。'],
+        ['「每日合計」一天一列；「各班人數」是各班每天的供餐人數，空白是不供餐。一週合計的人數是人次（每天加起來）。'],
+        ['每天的人數各自扣掉那天的缺席。要看某一天每道菜的菜名欄，請匯出那一天。'],
+        ...ruleLines(opts, excluded),
+      ],
+    },
+  ];
+}
 
 const exportSupply = async (req, res) => {
   try {
-    const date = isYmd(req.query.date) ? req.query.date : today();
-    const [menu, settings, classes, usersSnap] = await Promise.all([
-      getDayMenu(date),
+    const start = isYmd(req.query.date) ? req.query.date : today();
+    const week = req.query.range === 'week';
+    const dates = week ? rangeYmd(start, WEEK_DAYS) : [start];
+    const [settings, allClasses, usersSnap, menus, absenceLists] = await Promise.all([
       getSettings(),
-      schoolClasses(req),
+      schoolClasses(req.user.schoolId || null),
       db.collection(COL.users).where('role', '==', ROLES.STUDENT)
         .select('classId', 'isActive', 'bmi', 'heightCm', 'weightKg', 'age', 'gender').get(),
+      Promise.all(dates.map((d) => getDayMenu(d))),
+      Promise.all(dates.map((d) => absencesOn(d))),
     ]);
-    if (!menu.served || !menu.dishes.length) return bad(res, 404, `${date} 沒有菜單（或不供餐），沒有東西可以算`);
+    const end = dates[dates.length - 1];
+    if (!menus.some((m) => m.served && m.dishes.length)) {
+      return bad(res, 404, week
+        ? `${start} 到 ${end} 都沒有菜單（或不供餐），沒有東西可以算`
+        : `${start} 沒有菜單（或不供餐），沒有東西可以算`);
+    }
+    const classes = allClasses.filter(inSupplyScope);
+    const excluded = allClasses.filter((c) => !inSupplyScope(c)).map(labelOf)
+      .sort((a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true }));
+    if (!classes.length) return bad(res, 404, '沒有納入範圍的班級，請到「報表」設定納入的班');
+    const students = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const days = dates.map((date, i) => daySupply({ date, menu: menus[i], settings, classes, students, absences: absenceLists[i] }));
+    if (!days.some((d) => d.classRows.length)) return bad(res, 404, '納入範圍的班級都沒有人數，沒有東西可以算');
 
-    const serving = settings.serving || {};
-    const opts = { scoopG: serving.scoopG, stapleG: serving.stapleG };
-    const dishes = menu.dishes.filter((d) => MENU_SLOTS.includes(d.slot));
-
-    // 每班各體位幾人
-    const counts = new Map(classes.map((c) => [c.id, { [NORMAL]: 0, [OVERWEIGHT]: 0, [UNDERWEIGHT]: 0, students: 0 }]));
-    usersSnap.docs.forEach((d) => {
-      const u = d.data();
-      if (u.isActive === false || !counts.has(u.classId)) return;
-      const k = counts.get(u.classId);
-      k.students += 1;
-      const cat = intakeAdvice(u, settings).category;
-      if (CATEGORIES.includes(cat)) k[cat] += 1;
-    });
-
-    // 某體位某道菜每人幾公克（湯回 null，用碗數）
-    const perPerson = (slot, cat) => amountFor(slot, cat === UNKNOWN ? null : cat, opts);
-
-    const classRows = classes.map((c) => {
-      const k = counts.get(c.id);
-      // 份數以班級人數為準；名冊上的學生比較多時用名冊（人數沒更新）
-      const servings = Math.max(Number(c.headcount) || 0, k.students);
-      const known = k[NORMAL] + k[OVERWEIGHT] + k[UNDERWEIGHT];
-      const groups = { ...k, [UNKNOWN]: Math.max(0, servings - known) };
-      const amounts = {};
-      dishes.forEach((d) => {
-        let grams = 0;
-        let bowls = 0;
-        [...CATEGORIES, UNKNOWN].forEach((cat) => {
-          const a = perPerson(d.slot, cat);
-          if (!a || !groups[cat]) return;
-          if (a.unit === 'bowls') bowls += a.amount * groups[cat];
-          else grams += a.grams * groups[cat];
-        });
-        amounts[d.slot] = { grams: round(grams, 0), bowls };
-      });
-      return { label: classLabel(c.grade, c.name) || c.id, grade: c.grade || '', servings, groups, amounts };
-    }).filter((r) => r.servings > 0).sort(byLabel);
-
-    if (!classRows.length) return bad(res, 404, '還沒有班級（或班級都沒有人數），沒有東西可以算');
-
-    const total = (fn) => classRows.reduce((a, r) => a + fn(r), 0);
-    const unitOf = (d) => (amountFor(d.slot, null, opts) || {}).unit;
-    const qty = (d, r) => (unitOf(d) === 'bowls' ? r.amounts[d.slot].bowls : r.amounts[d.slot].grams);
-    const colTitle = (d) => `${SLOT_LABEL[d.slot]}　${d.name}（${unitOf(d) === 'bowls' ? '碗' : 'g'}）`;
-
-    const summaryRows = dishes.map((d) => {
-      const n = amountFor(d.slot, null, opts);
-      const o = amountFor(d.slot, OVERWEIGHT, opts);
-      const u = amountFor(d.slot, UNDERWEIGHT, opts);
-      const bowls = n.unit === 'bowls';
-      const sum = total((r) => qty(d, r));
-      return [
-        SLOT_LABEL[d.slot], d.name, amountText(n), amountText(o), amountText(u),
-        bowls ? null : n.grams, sum, bowls ? '碗' : '公克', bowls ? null : round(sum / 1000, 2),
-      ];
-    });
-
-    const servingsTotal = total((r) => r.servings);
-    const groupTotal = (cat) => total((r) => r.groups[cat]);
-    const sheets = [
-      {
-        name: '全校總量',
-        columns: [
-          { header: '欄位', width: 8 }, { header: '菜色', width: 16 },
-          { header: '每人（一般）', width: 12 }, { header: '過重', width: 10 }, { header: '過輕', width: 10 },
-          { header: '一般每人公克', width: 12 }, { header: '全校建議總量', width: 14 }, { header: '單位', width: 8 },
-          { header: '換算公斤', width: 10 },
-        ],
-        rows: [
-          ...summaryRows,
-          [],
-          { values: ['日期', date], bold: true },
-          ['供餐人數', null, servingsTotal],
-          ['體位正常', null, groupTotal(NORMAL)],
-          ['過重', null, groupTotal(OVERWEIGHT)],
-          ['過輕', null, groupTotal(UNDERWEIGHT)],
-          [UNKNOWN, null, groupTotal(UNKNOWN), '（照一般份量）'],
-        ],
-      },
-      {
-        name: '各班',
-        columns: [
-          { header: '班級', width: 10 }, { header: '供餐人數', width: 9 },
-          { header: '體位正常', width: 9 }, { header: '過重', width: 7 }, { header: '過輕', width: 7 }, { header: UNKNOWN, width: 11 },
-          ...dishes.map((d) => ({ header: colTitle(d), width: 18 })),
-        ],
-        rows: [
-          ...classRows.map((r) => [
-            r.label, r.servings, r.groups[NORMAL], r.groups[OVERWEIGHT], r.groups[UNDERWEIGHT], r.groups[UNKNOWN],
-            ...dishes.map((d) => qty(d, r)),
-          ]),
-          {
-            bold: true,
-            values: ['合計', servingsTotal, groupTotal(NORMAL), groupTotal(OVERWEIGHT), groupTotal(UNDERWEIGHT), groupTotal(UNKNOWN),
-              ...dishes.map((d) => total((r) => qty(d, r)))],
-          },
-        ],
-      },
-      {
-        name: '說明',
-        columns: [{ header: '團膳建議供應量怎麼算', width: 100, wrap: true }],
-        freeze: false,
-        rows: [
-          [`菜單日期：${date}`],
-          [`主食每人 ${opts.stapleG || 180} 公克；其他菜一匙 ${opts.scoopG || 150} 公克（管理員面板「設定」可調）。`],
-          ['主菜、蔬菜每人 1 匙；湯每人 1 碗（以碗數表示）。'],
-          ['兩道副菜每人 1 匙，依體位增減半匙：過重少半匙、過輕多半匙。其他菜不依體位增減。'],
-          ['體位依衛福部「兒童及青少年生長身體質量指數建議值」（102.06.11），依年齡、性別判定；查不到年齡或性別時用管理員面板設定的界線。'],
-          [`供餐人數以班級人數為準；名冊上的在籍學生比班級人數多時，用名冊人數。沒有身高體重資料的學生（${UNKNOWN}）照一般份量。`],
-          ['這是建議量，沒有算進打菜損耗；實際叫餐量請依往年經驗加減。'],
-        ],
-      },
-    ];
-    return sendXlsx(res, buildXlsx(sheets), `團膳建議供應量_${date}.xlsx`, `supply_${date}.xlsx`);
+    if (!week) {
+      return sendXlsx(res, buildXlsx(daySheets(days[0], excluded)), `團膳建議供應量_${start}.xlsx`, `supply_${start}.xlsx`);
+    }
+    return sendXlsx(res, buildXlsx(weekSheets(days, excluded)),
+      `團膳建議供應量_${start}至${end}.xlsx`, `supply_${start}_${end}.xlsx`);
   } catch (error) {
     console.error('匯出團膳建議供應量失敗:', error);
     return bad(res, 500, '匯出團膳建議供應量失敗');
@@ -206,7 +443,7 @@ const exportPreferences = async (req, res) => {
       db.collection(COL.dishes).get(),
       db.collection(COL.mealSessions).where('date', '>=', since)
         .select('date', 'status', 'servings', 'wastePerCapitaG', 'schoolId').get(),
-      schoolClasses(req),
+      schoolClasses(req.user.schoolId || null),
       getSettings(),
     ]);
     const dishById = new Map(dishSnap.docs.map((d) => [d.id, d.data()]));
@@ -366,4 +603,4 @@ const exportPreferences = async (req, res) => {
   }
 };
 
-module.exports = { exportSupply, exportPreferences, PREF };
+module.exports = { exportSupply, exportPreferences, getSupplyScope, setSupplyScope, PREF };
