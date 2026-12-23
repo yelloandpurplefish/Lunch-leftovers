@@ -105,9 +105,14 @@ backend/
 - `POST /api/auth/register` - **家長**註冊：要附孩子的學號＋密碼（學生不開放註冊）
 - `POST /api/auth/verify-student` - 家長註冊前先確認孩子的學號＋密碼（回遮罩過的姓名）
 - `POST /api/auth/logout` - 登出（只清前端；要讓所有裝置失效請由管理員重設密碼）
+- `POST /api/auth/change-password` - 第一次登入（或被重設後）把學校發的密碼換成自己的：body `{ newPassword }`，
+  回新的 token（舊的登入在所有裝置上失效）。只給待更換的帳號用，其他時候回 403
 
 學生帳號只由試算表名冊同步（`POST /api/admin/sync/students`）或管理員建立。
-沒有忘記密碼、也沒有自己改密碼的端點：學生的密碼由試算表或管理員重設，其他人由管理員重設。
+學校發的密碼（試算表、管理員新增或重設）都標成 `mustChangePassword`：學生的預設是班級＋座號（跟帳號一樣），
+登入後只能打 `GET /api/user/profile`、`change-password`、`logout`，其他 API 回 403（`code: MUST_CHANGE_PASSWORD`），
+換好才放行。孩子還在用學校給的密碼時，家長註冊與 verify-student 回 409。
+沒有忘記密碼：忘記了由管理員重設，重設後下次登入要再換一次。
 
 ### 使用者相關
 

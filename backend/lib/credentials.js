@@ -7,6 +7,12 @@
  *  沒有要求大小寫或符號：學生要記得住，而長度比字元種類更能擋猜測。
  *  只在「設定新密碼」時檢查；既有的舊密碼照樣能登入。
  *
+ * ## 學校發的初始密碼（checkTemporaryPassword）
+ *  學生的初始密碼由學校發：預設是班級＋座號，跟帳號一樣（試算表的密碼欄、管理員重設）。
+ *  這種密碼一定會被標成「待更換」（users.mustChangePassword），第一次登入後要先換成
+ *  符合上面規則的新密碼才能用其他功能，所以只擋格式問題，可以短、可以跟帳號相同。
+ *  老師、技術員、管理員的帳號權限大，管理員替他們設的初始密碼仍用完整規則。
+ *
  * ## 雜湊
  *  bcrypt（cost 10，一次約 60ms）。bcrypt 只看前 72 bytes，所以上限設在 72 bytes 內，
  *  免得兩組前段相同的長密碼被當成同一組。
@@ -70,6 +76,15 @@ function checkPassword(password, { account } = {}) {
   return null;
 }
 
+/** 學校發的學生初始密碼（見檔頭）：要填、長度上限、前後不能有空白。回傳錯誤訊息，沒問題回 null。 */
+function checkTemporaryPassword(password) {
+  const pw = String(password == null ? '' : password);
+  if (!pw) return '請填寫密碼';
+  if (pw.length > MAX_LENGTH || Buffer.byteLength(pw, 'utf8') > MAX_BYTES) return `密碼最多 ${MAX_LENGTH} 個字元（中文字約 24 個）`;
+  if (pw !== pw.trim()) return '密碼前後不能有空白';
+  return null;
+}
+
 const hash = (password) => bcrypt.hash(String(password), ROUNDS);
 
 /** 帳號不存在時拿來比對的雜湊：讓「沒這個帳號」和「密碼錯」花一樣久。 */
@@ -92,6 +107,17 @@ async function verify(password, passwordHash) {
   }
 }
 
+/**
+ * 這個帳號是不是還在用學校發的密碼（要先換才能用其他功能）。
+ * 新的帳號都有 mustChangePassword；沒有這個欄位的是功能上線前建的：
+ * 密碼是學校設的（試算表或管理員）、而且從來沒登入過，就當作第一次登入。
+ */
+function needsNewPassword(u) {
+  if (!u) return false;
+  if (typeof u.mustChangePassword === 'boolean') return u.mustChangePassword;
+  return !u.lastLoginAt && ['sheet', 'admin'].includes(u.passwordSetBy);
+}
+
 let fingerprintKey = null;
 /** 試算表密碼的指紋（見檔頭）。綁 userId：兩個人表上同一組密碼，指紋也不同。 */
 function sheetFingerprint(userId, password) {
@@ -109,7 +135,7 @@ function sameFingerprint(a, b) {
 
 module.exports = {
   ROUNDS, MIN_LENGTH, MAX_LENGTH,
-  checkAccount, checkPassword, isEmail,
-  hash, verify,
+  checkAccount, checkPassword, checkTemporaryPassword, isEmail,
+  hash, verify, needsNewPassword,
   sheetFingerprint, sameFingerprint,
 };

@@ -48,7 +48,7 @@
 
         <!-- 登入/註冊表單 -->
         <div class="auth-container" id="authContainer">
-            <div class="auth-tabs">
+            <div class="auth-tabs" id="authTabs">
                 <button class="auth-tab active" data-action="switchTab" data-arg="login">登入</button>
                 <button class="auth-tab" data-action="switchTab" data-arg="register">家長註冊</button>
             </div>
@@ -63,27 +63,58 @@
                 <div class="form-group">
                     <label for="loginPassword">密碼：</label>
                     <div class="pw-wrap">
-                        <input type="password" id="loginPassword" placeholder="西元生日 8 碼，例如 20140305"
+                        <input type="password" id="loginPassword" placeholder="第一次登入跟帳號一樣"
                                autocomplete="current-password" maxlength="64">
                         <button type="button" class="pw-toggle" data-action="togglePassword"
                                 data-target="loginPassword" id="loginPasswordToggle" aria-label="顯示密碼">👁</button>
                     </div>
                 </div>
                 <p class="field-hint login-example">
-                    學生帳號是<strong>班級＋座號，共 5 碼</strong>（302 班 15 號 → <code>30215</code>）；
-                    密碼是<strong>西元出生年月日，共 8 碼</strong>（2014 年 3 月 5 日生 → <code>20140305</code>）。
+                    學生帳號是<strong>班級＋座號，共 5 碼</strong>（302 班 15 號 → <code>30215</code>）。
+                    <strong>第一次登入的密碼跟帳號一樣</strong>（也是 <code>30215</code>），
+                    登入後要先設定自己的新密碼，之後就用新密碼登入。
                     家長用註冊時的 Email 登入。
                 </p>
                 <button data-action="handleLogin" class="auth-btn">登入</button>
                 <p id="loginError" class="error-message"></p>
-                <p class="field-hint">學生的帳號密碼由學校發放。忘記密碼請找老師，由學校重設。</p>
+                <p class="field-hint">忘記密碼請找管理員重設；重設後第一次登入，一樣要先設定新密碼。</p>
+            </div>
+
+            <!-- 第一次登入（或被管理員重設後）：先把學校發的密碼換成自己的，才進得去 -->
+            <div class="auth-form hidden" id="changePasswordForm">
+                <h3 class="auth-form-title">🔑 設定你自己的密碼</h3>
+                <p class="field-hint">
+                    <span id="changePasswordWho"></span>你現在用的是學校給的密碼，同學也猜得到。
+                    請先設定只有你知道的新密碼，之後就用新密碼登入。
+                </p>
+                <div class="form-group">
+                    <label for="newPassword">新密碼：</label>
+                    <div class="pw-wrap">
+                        <input type="password" id="newPassword" placeholder="至少 8 個字元" autocomplete="new-password" maxlength="64">
+                        <button type="button" class="pw-toggle" data-action="togglePassword"
+                                data-target="newPassword" id="newPasswordToggle" aria-label="顯示密碼">👁</button>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="newPasswordConfirm">再輸入一次：</label>
+                    <div class="pw-wrap">
+                        <input type="password" id="newPasswordConfirm" placeholder="再次輸入新密碼" autocomplete="new-password" maxlength="64"
+                               data-enter="submitNewPassword">
+                        <button type="button" class="pw-toggle" data-action="togglePassword"
+                                data-target="newPasswordConfirm" id="newPasswordConfirmToggle" aria-label="顯示密碼">👁</button>
+                    </div>
+                </div>
+                <p class="field-hint">至少 8 個字元，不能跟帳號一樣，也不能是 12345678、password 這類好猜的。</p>
+                <button data-action="submitNewPassword" class="auth-btn" id="submitNewPasswordBtn">設定新密碼</button>
+                <p id="changePasswordError" class="error-message"></p>
+                <p class="field-hint">忘記密碼請找管理員重設。現在不想設定？<button type="button" class="link-btn" data-action="handleLogout">先登出</button></p>
             </div>
 
             <!-- 家長註冊：學生帳號由學校建立，不開放自行註冊 -->
             <div class="auth-form hidden" id="registerForm">
                 <p class="field-hint">
-                    學生不用註冊：請直接用學校給的學號與密碼登入。<br>
-                    家長註冊時要輸入孩子的學號與密碼來綁定；孩子的帳密只用來確認身分，不會存進你的帳號。
+                    學生不用註冊：請直接用學校給的帳號登入。<br>
+                    家長註冊時要輸入孩子的帳號與密碼來綁定；孩子的帳密只用來確認身分，不會存進你的帳號。
                 </p>
                 <div class="form-group">
                     <label for="registerName">家長姓名：</label>
@@ -112,7 +143,10 @@
                 </div>
 
                 <div id="parentRegisterFields" class="parent-register-fields">
-                    <p class="field-hint">孩子的帳號（班級＋座號 5 碼）與密碼（西元生日 8 碼），用來確認你是這位學生的家長。</p>
+                    <p class="field-hint">
+                        孩子的帳號（班級＋座號 5 碼）與<strong>孩子自己設定的密碼</strong>，用來確認你是這位學生的家長。
+                        孩子還沒登入過、還在用學校給的密碼的話，請孩子先登入一次、設定新密碼。
+                    </p>
                     <div class="form-group">
                         <label for="parentStudentAccount">孩子的帳號：</label>
                         <input type="text" id="parentStudentAccount" placeholder="班級＋座號 5 碼，例如 30215"
@@ -121,7 +155,7 @@
                     <div class="form-group">
                         <label for="parentStudentPassword">孩子的密碼：</label>
                         <div class="pw-wrap">
-                            <input type="password" id="parentStudentPassword" placeholder="孩子的西元生日 8 碼，例如 20140305" autocomplete="off" maxlength="64">
+                            <input type="password" id="parentStudentPassword" placeholder="孩子登入後自己設定的密碼" autocomplete="off" maxlength="64">
                             <button type="button" class="pw-toggle" data-action="togglePassword"
                                     data-target="parentStudentPassword" id="parentStudentPasswordToggle" aria-label="顯示密碼">👁</button>
                         </div>
@@ -631,11 +665,15 @@
                 </label>
                 <label>登入帳號 <input type="text" id="newUserAccount" placeholder="例如 stu302-05"></label>
                 <label>姓名 <input type="text" id="newUserName" placeholder="例如 林小美"></label>
-                <label>密碼 <input type="text" id="newUserPassword" placeholder="至少 8 個字元" autocomplete="off" maxlength="64"></label>
+                <label>初始密碼 <input type="text" id="newUserPassword" placeholder="學生可跟帳號一樣" autocomplete="off" maxlength="64"></label>
                 <label id="newUserClassField">班級 <select id="newUserClass"></select></label>
                 <label id="newUserSeatField">座號 <input type="text" id="newUserSeat" placeholder="例如 05"></label>
                 <button data-action="createUserByAdmin">建立帳號</button>
-                <p class="field-hint">家長請由家長自行註冊（要驗證孩子資料）；建立後可以在家長的操作面板改綁定。</p>
+                <p class="field-hint">
+                    初始密碼第一次登入時要換成自己的。學生可以用學校的預設（班級＋座號，跟帳號一樣）；
+                    老師、技術員、管理員至少 8 個字元，不能跟帳號一樣。
+                    家長請由家長自行註冊（要驗證孩子資料）；建立後可以在家長的操作面板改綁定。
+                </p>
                 <p id="newUserResult" class="verify-result"></p>
             </div>
             <div id="userResults"><p class="field-hint">輸入關鍵字搜尋，或選一個角色瀏覽。</p></div>
@@ -747,7 +785,8 @@
                 <p class="field-hint">
                     從 Google 試算表抓取學號、密碼、班級、座號、姓名、性別、年齡、身高、體重（Gmail 選填），
                     並自動計算 BMI 後存入。以 <strong>學號</strong> 認人，學號就是學生的登入帳號。
-                    密碼只在新建帳號、或表上那一格有改時才會寫入（等於重設密碼，該生其他裝置會被登出）。
+                    密碼欄填學校發的初始密碼（預設是班級＋座號，跟學號一樣），學生第一次登入時要換成自己的。
+                    密碼只在新建帳號、或表上那一格有改時才會寫入（等於重設密碼，該生其他裝置會被登出，下次登入要再換一次）。
                     不會動到幣、角色，也不會動到試算表裡沒有的學生。
                 </p>
                 <div class="sync-actions">

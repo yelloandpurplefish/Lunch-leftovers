@@ -4105,3 +4105,7 @@ html{
 .abs-student.scope-class:has(input:checked){ border-color:var(--brand-2); background:var(--brand-soft); }
 .abs-student.scope-class small{ margin-left:auto; }
 #supplyScopeBox .abs-student-grid{ margin:8px 0; }
+
+/* 第一次登入：設定新密碼 */
+.auth-form-title{ margin:0 0 8px; font-size:18px; color:#2e7d32; }
+#changePasswordForm .link-btn{ padding:0 2px; }

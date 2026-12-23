@@ -1,6 +1,7 @@
 const { COIN_HOLDER_ROLES } = require('../config/schema');
 const { isLunchLeader } = require('../middleware/auth');
 const { classLabel } = require('../lib/roster');
+const { needsNewPassword } = require('../lib/credentials');
 
 /**
  * GET /api/user/profile — 自己的資料。
@@ -35,6 +36,8 @@ const getProfile = async (req, res) => {
         esgCoin: holdsCoins ? Number(u.esgCoin || 0) : null,
         isLunchLeader: await isLunchLeader(req.user),
         boundStudentId: u.boundStudentId || null,
+        // 還在用學校發的密碼：前端先顯示「設定新密碼」，其他 API 會被擋（middleware/auth.js）
+        mustChangePassword: needsNewPassword(u),
       },
     });
   } catch (error) {

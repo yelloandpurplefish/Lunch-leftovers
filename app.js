@@ -115,6 +115,11 @@ async function enterApp() {
     return;
   }
   if (!currentUser) return;          // 登入已過期：apiRequest 已經處理（logout）
+  // 還在用學校發的密碼：先換密碼，其他 API 後端也會擋
+  if (currentUser.mustChangePassword) {
+    showChangePasswordForm();
+    return;
+  }
   showLoggedInState();
   await refreshAll({ quiet: true });
   startLiveRefresh();
@@ -523,7 +528,9 @@ async function loadUserData() {
         classId: data.userData.classId || null,
         className: data.userData.className || null,
         isLunchLeader: Boolean(data.userData.isLunchLeader),
-        studentBinding: data.userData.studentBinding || null
+        studentBinding: data.userData.studentBinding || null,
+        account: data.userData.account || null,
+        mustChangePassword: Boolean(data.userData.mustChangePassword)
       };
       localStorage.setItem('user', JSON.stringify(currentUser));
 
@@ -544,9 +551,80 @@ function showAuthForm(message) {
   if (auth) auth.classList.remove('hidden');
   const chip = document.getElementById('userChip');
   if (chip) chip.classList.add('hidden');
+  // 從「設定新密碼」回來（登出）時，換回登入／註冊兩個分頁
+  const tabs = document.getElementById('authTabs');
+  if (tabs) tabs.classList.remove('hidden');
+  const change = document.getElementById('changePasswordForm');
+  if (change && !change.classList.contains('hidden')) {
+    change.classList.add('hidden');
+    switchTab('login');
+  }
   const err = document.getElementById('loginError');
   if (err) err.textContent = message || '';
   window.scrollTo({ top: 0, behavior: 'auto' });
+}
+
+/** 第一次登入（或被管理員重設後）：只顯示「設定新密碼」，換好才進 App。 */
+function showChangePasswordForm(message) {
+  stopLiveRefresh();
+  applyRoleView();        // mustChangePassword 時所有區塊與底部導覽都收起來
+  const auth = document.getElementById('authSection');
+  if (auth) auth.classList.remove('hidden');
+  const chip = document.getElementById('userChip');
+  if (chip) chip.classList.add('hidden');
+  ['authTabs', 'loginForm', 'registerForm'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.add('hidden');
+  });
+  const form = document.getElementById('changePasswordForm');
+  if (form) form.classList.remove('hidden');
+  const who = document.getElementById('changePasswordWho');
+  if (who) who.textContent = currentUser && currentUser.account ? `帳號 ${currentUser.account}：` : '';
+  const err = document.getElementById('changePasswordError');
+  if (err) err.textContent = message || '';
+  // 登入用的學校密碼不留在畫面上
+  const loginPw = document.getElementById('loginPassword');
+  if (loginPw) loginPw.value = '';
+  window.scrollTo({ top: 0, behavior: 'auto' });
+  const first = document.getElementById('newPassword');
+  if (first) first.focus();
+}
+
+/** 送出新密碼。成功後後端換發一張新的登入（舊的在所有裝置上失效），直接進 App。 */
+async function submitNewPassword() {
+  const pwEl = document.getElementById('newPassword');
+  const confirmEl = document.getElementById('newPasswordConfirm');
+  const errorElement = document.getElementById('changePasswordError');
+  const btn = document.getElementById('submitNewPasswordBtn');
+  const password = pwEl ? pwEl.value : '';
+  const confirmPassword = confirmEl ? confirmEl.value : '';
+
+  if (!password || !confirmPassword) { errorElement.textContent = '請輸入兩次新密碼'; return; }
+  if (password.length < 8) { errorElement.textContent = '新密碼至少需要 8 個字元'; return; }
+  if (password !== confirmPassword) { errorElement.textContent = '兩次輸入的密碼不一樣'; return; }
+
+  btn.disabled = true;
+  btn.textContent = '設定中...';
+  errorElement.textContent = '';
+  try {
+    const data = await apiRequest('/auth/change-password', 'POST', { newPassword: password });
+    if (!idToken) return;              // 登入已失效：apiRequest 已經帶回登入畫面
+    if (!data.success) { errorElement.textContent = data.message || '設定失敗'; return; }
+    pwEl.value = '';
+    confirmEl.value = '';
+    idToken = data.token;
+    try { localStorage.setItem('token', idToken); } catch (error) { /* 無痕模式寫不進去也沒關係 */ }
+    document.getElementById('changePasswordForm').classList.add('hidden');
+    ['authTabs', 'loginForm'].forEach((id) => document.getElementById(id).classList.remove('hidden'));
+    toast(data.message || '新密碼設定好了', true);
+    await enterApp();
+  } catch (error) {
+    console.error('設定新密碼失敗:', error);
+    errorElement.textContent = '設定失敗，請稍後再試';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '設定新密碼';
+  }
 }
 
 // 顯示已登入狀態：登入區收起，右上角顯示使用者與登出
@@ -792,6 +870,12 @@ async function apiRequest(endpoint, method = 'GET', body = null) {
   // 登入過期或帳號被停用：不讓每個區塊各自顯示「Token 無效」，直接回到登入畫面
   if (idToken && (response.status === 401 || (response.status === 403 && data.message === '此帳號已被停用'))) {
     logout(response.status === 401 ? '登入已過期，請重新登入' : data.message);
+  }
+  // 還沒換掉學校發的密碼（例如在用的時候被標成要換）：回到設定新密碼
+  if (idToken && currentUser && response.status === 403 && data.code === 'MUST_CHANGE_PASSWORD'
+      && !currentUser.mustChangePassword) {
+    currentUser.mustChangePassword = true;
+    showChangePasswordForm(data.message);
   }
 
   return data;
@@ -2718,7 +2802,8 @@ function applyRoleView() {
         ['parentZone', ['parent']],
         ['techZone', ['technician', 'admin']],
     ];
-    const signedIn = Boolean(currentUser);
+    // 還沒換掉學校發的密碼：跟未登入一樣，什麼區塊都不開
+    const signedIn = Boolean(currentUser) && !currentUser.mustChangePassword;
     panels.forEach(([id, allowed]) => {
         const el = document.getElementById(id);
         if (el) el.classList.toggle('hidden', !signedIn || !sees(allowed));
@@ -3796,6 +3881,7 @@ const ACTION_HANDLERS = {
     handleLogin,
     handleRegister,
     handleLogout,
+    submitNewPassword,
     startApp,
     refreshNow: () => refreshAll(),
     verifyStudentBinding,

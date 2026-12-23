@@ -5,11 +5,19 @@
  *  學生    只由學校建立：Google 試算表名冊同步（學號＝帳號，密碼來自表上的密碼欄），
  *          或管理員手動新增。**不開放自助註冊**——以前任何人不用登入就能註冊成任何班的學生，
  *          搶走同學的座號或學號，讓名冊同步失敗。
- *  家長    自助註冊，Email 當帳號。綁定孩子要輸入**孩子的學號＋密碼**（學校發給家庭的那組）。
+ *  家長    自助註冊，Email 當帳號。綁定孩子要輸入**孩子的學號＋孩子自己設定的密碼**。
  *          以前驗的是年級、班級、座號、學號，同班同學都知道，能冒充家長綁走別人。
  *  老師、技術員、管理員   由管理員建立。
  *
- * 沒有忘記密碼，也不開放自己改密碼：學生的密碼由試算表或管理員重設，其他人由管理員重設。
+ * ## 第一次登入要換密碼
+ *  學校發的密碼（試算表、管理員設定或重設）都標成 mustChangePassword。學生的預設是
+ *  班級＋座號，跟帳號一樣，同學都猜得到，所以：
+ *  · 登入後只能先設定新密碼（POST /api/auth/change-password），其他 API 一律被
+ *    middleware/auth.js 擋下，直到換好為止。
+ *  · 孩子還在用學校發的密碼時不能拿來綁家長：那組密碼不是秘密。
+ *  · 這個功能上線前就建好、從來沒登入過的帳號（沒有 lastLoginAt），第一次登入時一樣要換。
+ *  沒有忘記密碼：忘記了找管理員重設，重設後下次登入再換一次。
+ *  除此之外也不開放自己改密碼，change-password 只給待更換的帳號用。
  *
  * ## 登入的安全性
  *  · 帳號不存在、沒設密碼、密碼錯一律回「帳號或密碼錯誤」，而且花一樣的時間
@@ -25,6 +33,8 @@ const credentials = require('../lib/credentials');
 const authToken = require('../lib/authToken');
 const { markCredentialFailure } = require('../lib/rateLimit');
 const { canonicalClassName, classLabel, maskName } = require('../lib/roster');
+
+const { needsNewPassword } = credentials;
 
 const serverTime = () => admin.firestore.FieldValue.serverTimestamp();
 const norm = (v) => String(v == null ? '' : v).trim();
@@ -43,6 +53,7 @@ function buildUserResponse(u) {
     grade: u.grade || null,
     className: u.className || null,
     seatNo: u.seatNo || null,
+    mustChangePassword: needsNewPassword(u),
   };
   if (u.role === ROLES.PARENT) {
     return { ...base, boundStudentId: u.boundStudentId || null };
@@ -115,6 +126,7 @@ async function createUserWithAccount({ userId, account, userData, extraWrites = 
 /**
  * 驗證孩子的學號＋密碼。對了回學生資料，任何一項不對回 null（不說是哪一項）。
  * 帳號不存在、不是學生、被停用也照樣跑一次 bcrypt，時間上看不出差別。
+ * 密碼對、但孩子還在用學校發的密碼時，呼叫端要另外擋（見 CHILD_DEFAULT_PASSWORD）。
  */
 async function verifyChild(studentAccount, studentPassword) {
   const u = await findUserByIdentifier(studentAccount);
@@ -122,6 +134,10 @@ async function verifyChild(studentAccount, studentPassword) {
   const ok = await credentials.verify(studentPassword, usable ? u.passwordHash : null);
   return ok ? u : null;
 }
+
+/** 孩子還沒換掉學校發的密碼：那組密碼同學都猜得到，不能拿來證明是家長。 */
+const CHILD_DEFAULT_PASSWORD = '孩子還在用學校發的預設密碼，不能用來綁定。'
+  + '請孩子先登入一次、設定自己的新密碼，再用孩子的新密碼綁定';
 
 // ── 家長註冊 ─────────────────────────────────────────────────────────
 /**
@@ -155,6 +171,7 @@ const register = async (req, res) => {
       markCredentialFailure(res);
       return bad(res, 401, '孩子的學號或密碼不正確');
     }
+    if (needsNewPassword(student)) return bad(res, 409, CHILD_DEFAULT_PASSWORD);
 
     const userId = db.collection(COL.users).doc().id;
     const userData = {
@@ -220,13 +237,18 @@ const login = async (req, res) => {
     }
     if (user.isActive === false) return bad(res, 403, '此帳號已被停用，請聯絡學校');
 
-    await db.collection(COL.users).doc(user.id).update({ lastLoginAt: serverTime() });
+    // 功能上線前建的帳號第一次登入：把「要換密碼」寫進去，middleware 才擋得到
+    const mustChange = needsNewPassword(user);
+    await db.collection(COL.users).doc(user.id).update({
+      lastLoginAt: serverTime(),
+      ...(mustChange && user.mustChangePassword !== true ? { mustChangePassword: true } : {}),
+    });
 
     return res.status(200).json({
       success: true,
-      message: '登入成功',
+      message: mustChange ? '登入成功，請先設定新密碼' : '登入成功',
       token: authToken.sign(user.id, user.tokenVersion),
-      userData: buildUserResponse({ ...user, userId: user.id }),
+      userData: buildUserResponse({ ...user, userId: user.id, mustChangePassword: mustChange }),
     });
   } catch (error) {
     console.error('登入失敗:', error);
@@ -270,6 +292,9 @@ const verifyStudent = async (req, res) => {
       markCredentialFailure(res);
       return res.status(401).json({ success: false, verified: false, message: '孩子的學號或密碼不正確' });
     }
+    if (needsNewPassword(student)) {
+      return res.status(409).json({ success: false, verified: false, message: CHILD_DEFAULT_PASSWORD });
+    }
     if (student.parentUserId) {
       return res.status(200).json({
         success: true, verified: false, alreadyBound: true,
@@ -291,8 +316,65 @@ const verifyStudent = async (req, res) => {
   }
 };
 
+// ── 第一次登入換密碼 ─────────────────────────────────────────────────
+/**
+ * POST /api/auth/change-password（需要登入）  body: { newPassword }
+ *
+ * 只給還在用學校發的密碼的帳號（needsNewPassword）：第一次登入，或管理員／試算表重設之後。
+ * 其他時候回 403：要換密碼請管理員重設，下次登入時再換。
+ *
+ * 不再問一次舊密碼：會被標成待更換的時候，舊的登入都已經失效
+ * （重設時 tokenVersion +1，新帳號本來就沒有登入），手上這張登入一定是剛用學校發的密碼拿到的。
+ * 換好後 tokenVersion +1：用學校發的密碼登入的其他裝置一起登出，這台換一張新的 token 繼續用。
+ */
+const changePassword = async (req, res) => {
+  try {
+    const u = req.userDoc;
+    if (!needsNewPassword(u)) {
+      return bad(res, 403, '密碼由學校管理，不開放自己更改；要換密碼請找管理員重設，下次登入時再設定新的');
+    }
+    const newPassword = String((req.body && req.body.newPassword) || '');
+    const pwError = credentials.checkPassword(newPassword, { account: u.account });
+    if (pwError) return bad(res, 400, pwError);
+    if (await credentials.verify(newPassword, u.passwordHash)) {
+      return bad(res, 400, '新密碼不能和學校給的密碼一樣');
+    }
+
+    const passwordHash = await credentials.hash(newPassword);
+    const ref = db.collection(COL.users).doc(req.user.uid);
+    const seen = Number(u.tokenVersion || 0);
+    const version = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const cur = snap.exists ? snap.data() : null;
+      // 送出的這段時間被管理員重設、停用，或在別的裝置換好了：這張登入不能再用
+      if (!cur || cur.isActive === false || Number(cur.tokenVersion || 0) !== seen || !needsNewPassword(cur)) {
+        throw fail(409, '帳號狀態剛改變了，請重新登入再試');
+      }
+      tx.update(ref, {
+        passwordHash,
+        mustChangePassword: false,
+        passwordSetBy: 'self',
+        passwordChangedAt: serverTime(),
+        tokenVersion: seen + 1,
+      });
+      return seen + 1;
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: '新密碼設定好了，之後請用新密碼登入',
+      token: authToken.sign(req.user.uid, version),
+      userData: buildUserResponse({ ...u, userId: req.user.uid, mustChangePassword: false }),
+    });
+  } catch (error) {
+    if (error.status && error.status < 500) return bad(res, error.status, error.message);
+    console.error('設定新密碼失敗:', error);
+    return bad(res, 500, '設定新密碼失敗，請稍後再試');
+  }
+};
+
 module.exports = {
-  register, login, logout, verifyStudent,
+  register, login, logout, verifyStudent, changePassword, needsNewPassword,
   buildUserResponse, findUserByIdentifier, findClass,
   createUserWithAccount, norm, key, serverTime,
 };

@@ -12,8 +12,12 @@
  * ## 密碼
  *
  * 表上的密碼只在兩種時候寫進帳號：新建帳號，或表上那一格跟上次同步時不一樣
- * （用 HMAC 指紋比對，見 lib/credentials.js）。管理員在面板重設過的，
- * 只要表上那格沒動，就不會被蓋回去。密碼不會出現在同步報告、錯誤訊息或紀錄裡。
+ * （用 HMAC 指紋比對，見 lib/credentials.js）。管理員在面板重設過的、
+ * 學生自己換過的，只要表上那格沒動，就不會被蓋回去。密碼不會出現在同步報告、錯誤訊息或紀錄裡。
+ *
+ * 表上的密碼是學校發的初始密碼（預設填班級＋座號，跟學號一樣），寫進帳號時一律標成
+ * 「待更換」：學生第一次登入要先設定自己的新密碼。所以這裡只用初始密碼的規則檢查
+ * （credentials.checkTemporaryPassword），可以跟學號相同。
  *
  * ## 不碰的東西
  *
@@ -158,9 +162,9 @@ function validateRow(row) {
   if (displayName.length > 40) return { ok: false, reason: '姓名超過 40 個字' };
   if (!className) return { ok: false, reason: '缺少班級' };
   if (!seatNo) return { ok: false, reason: '缺少座號' };
-  // 錯誤訊息只說哪裡不合規則，絕不帶出密碼本身
+  // 錯誤訊息只說哪裡不合規則，絕不帶出密碼本身。這是初始密碼（第一次登入要換），可以跟學號相同
   if (password) {
-    const pwError = credentials.checkPassword(password, { account: studentNo });
+    const pwError = credentials.checkTemporaryPassword(password);
     if (pwError) return { ok: false, reason: `密碼不符合規則：${pwError}` };
   }
 

@@ -434,7 +434,9 @@ const getUserDetail = handle('取得帳號資料', async (req, res) => {
     password: {
       set: Boolean(u.passwordHash),
       by: u.passwordSetBy || null,
-      at: u.passwordResetAt && u.passwordResetAt.toDate ? u.passwordResetAt.toDate().toISOString() : null,
+      at: isoOrNull(u.passwordSetBy === 'self' ? u.passwordChangedAt : u.passwordResetAt),
+      // 還在用學校發的密碼：下次登入要先換
+      mustChange: credentials.needsNewPassword(u),
     },
   };
 
@@ -484,6 +486,16 @@ const getUserDetail = handle('取得帳號資料', async (req, res) => {
 
 // ── 帳號：新增、修改、刪除 ───────────────────────────────────────────
 
+const isoOrNull = (t) => (t && t.toDate ? t.toDate().toISOString() : null);
+
+/**
+ * 管理員設的密碼都是初始密碼，第一次登入要換（mustChangePassword）。
+ * 學生可以用學校的預設（班級＋座號，跟帳號一樣）；其他身分權限大，仍要符合完整規則。
+ */
+const checkIssuedPassword = (role, password, account) => (role === ROLES.STUDENT
+  ? credentials.checkTemporaryPassword(password)
+  : credentials.checkPassword(password, { account }));
+
 /**
  * POST /api/admin/users — 手動新增帳號。
  * body: { role, account, password, displayName, email?, classId? | (grade + className), seatNo? }
@@ -501,7 +513,7 @@ const createUser = handle('新增帳號', async (req, res) => {
   const accountError = credentials.checkAccount(account);
   if (accountError) return bad(res, 400, accountError);
   if (email && !credentials.isEmail(email)) return bad(res, 400, 'Email 格式不正確');
-  const pwError = credentials.checkPassword(password, { account });
+  const pwError = checkIssuedPassword(role, password, account);
   if (pwError) return bad(res, 400, pwError);
 
   const userId = db.collection(COL.users).doc().id;
@@ -509,6 +521,7 @@ const createUser = handle('新增帳號', async (req, res) => {
     userId, role, account, email, displayName,
     passwordHash: await credentials.hash(password),
     passwordSetBy: 'admin',
+    mustChangePassword: true,
     tokenVersion: 0,
     isActive: true,
     createdBy: req.user.uid,
@@ -626,12 +639,14 @@ const updateUser = handle('更新帳號', async (req, res) => {
 
   if (body.password !== undefined) {
     const password = String(body.password);
-    const pwError = credentials.checkPassword(password, { account: u.account });
+    const pwError = checkIssuedPassword(role, password, u.account);
     if (pwError) return bad(res, 400, pwError);
     updates.passwordHash = await credentials.hash(password);
     updates.passwordSetBy = 'admin';
     updates.passwordResetBy = req.user.uid;
     updates.passwordResetAt = serverTime();
+    // 忘記密碼由管理員重設：重設的是臨時密碼，下次登入要先換成自己的
+    updates.mustChangePassword = true;
     // 重設密碼＝所有裝置上的舊登入一起失效（帳號被盜時要的就是這個）
     updates.tokenVersion = admin.firestore.FieldValue.increment(1);
   }
@@ -655,8 +670,8 @@ const updateUser = handle('更新帳號', async (req, res) => {
 
   return res.status(200).json({
     success: true,
-    message: updates.passwordHash ? '已重設密碼，這個帳號在所有裝置上的登入都已登出' : '已更新',
-    changed: Object.keys(updates).filter((k) => !['updatedBy', 'updatedAt', 'passwordHash', 'passwordSetBy', 'passwordResetBy', 'passwordResetAt', 'tokenVersion'].includes(k))
+    message: updates.passwordHash ? '已重設密碼，這個帳號在所有裝置上的登入都已登出；下次登入要先設定新密碼' : '已更新',
+    changed: Object.keys(updates).filter((k) => !['updatedBy', 'updatedAt', 'passwordHash', 'passwordSetBy', 'passwordResetBy', 'passwordResetAt', 'mustChangePassword', 'tokenVersion'].includes(k))
       .concat(updates.passwordHash ? ['password'] : []),
   });
 });

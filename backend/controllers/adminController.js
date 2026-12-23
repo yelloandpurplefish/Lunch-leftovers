@@ -249,6 +249,8 @@ async function planAndApplyRoster(rows, { dryRun }) {
             sheetPasswordFp: fp,
             passwordSetBy: 'sheet',
             passwordResetAt: serverTime(),
+            // 表上的是學校發的初始密碼：下次登入要先換成自己的
+            mustChangePassword: true,
             // 表上改了密碼＝重設：其他裝置上用舊密碼登入的一起登出
             tokenVersion: admin.firestore.FieldValue.increment(1),
           });
@@ -286,6 +288,7 @@ async function planAndApplyRoster(rows, { dryRun }) {
             passwordHash: await credentials.hash(s.password),
             sheetPasswordFp: credentials.sheetFingerprint(userId, s.password),
             passwordSetBy: 'sheet',
+            mustChangePassword: true,
             tokenVersion: 0,
             ...fields,
             syncedAt: serverTime(),

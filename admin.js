@@ -417,7 +417,7 @@ function renderClassDetail(d) {
                     <label>帳號 <input type="text" id="addStudentAccount" placeholder="例如 stu302-05"></label>
                     <label>姓名 <input type="text" id="addStudentName"></label>
                     <label>座號 <input type="text" id="addStudentSeat" placeholder="05"></label>
-                    <label>密碼 <input type="text" id="addStudentPassword" placeholder="至少 8 個字元" autocomplete="off" maxlength="64"></label>
+                    <label>初始密碼 <input type="text" id="addStudentPassword" placeholder="預設跟帳號一樣" autocomplete="off" maxlength="64"></label>
                     <button data-action="addStudentToClass">建立</button>
                 </div>
             </details>
@@ -845,7 +845,7 @@ function renderUserDrawer(d) {
                 <button class="small" data-action="saveUserBasics">儲存</button>
             </div>
             <div class="inline-form">
-                <label class="grow">新密碼 <input type="text" id="editUserPassword" placeholder="至少 8 個字元" autocomplete="off" maxlength="64"></label>
+                <label class="grow">新密碼 <input type="text" id="editUserPassword" placeholder="${u.role === 'student' ? '例如跟帳號一樣，登入後要改' : '至少 8 個字元，登入後要改'}" autocomplete="off" maxlength="64"></label>
                 <button class="secondary-btn small" data-action="resetUserPassword">重設密碼</button>
             </div>
             <p class="field-hint">${passwordStatus(d.password)}</p>
@@ -872,19 +872,21 @@ async function saveUserBasics() {
     }
 }
 
-/** 帳號面板上的密碼狀態：有沒有密碼、最近一次是誰設的（雜湊本身不會傳到前端）。 */
+/** 帳號面板上的密碼狀態：有沒有密碼、最近一次是誰設的、換掉學校給的了沒（雜湊本身不會傳到前端）。 */
 function passwordStatus(p) {
     if (!p) return '';
     if (!p.set) return '⚠️ 這個帳號沒有密碼，登不進來。學生可以在試算表填密碼後同步，或直接在這裡設定。';
-    const by = { sheet: '試算表名冊同步', admin: '管理員', console: '伺服器上的建立管理員指令' }[p.by] || '建立帳號時';
+    const by = { sheet: '試算表名冊同步', admin: '管理員', console: '伺服器上的建立管理員指令', self: '本人' }[p.by] || '建立帳號時';
     return `密碼由${by}設定${p.at ? '（' + new Date(p.at).toLocaleString('zh-TW') + '）' : ''}。`
-        + '重設後，這個帳號在所有裝置上的登入都會登出。'
-        + (p.by === 'sheet' ? '試算表上的密碼格沒改的話，下次同步不會蓋掉這裡設的密碼。' : '');
+        + (p.mustChange ? '還沒換掉學校給的密碼：下次登入要先設定新密碼。' : '')
+        + '重設（忘記密碼時）後，這個帳號在所有裝置上的登入都會登出，下次登入要再設定新密碼。'
+        + (p.by === 'sheet' || p.by === 'self' ? '試算表上的密碼格沒改的話，下次同步不會蓋掉現在的密碼。' : '');
 }
 
 async function resetUserPassword() {
     const password = $id('editUserPassword').value || '';
-    if (password.length < 8) return notify('密碼至少需要 8 個字元', false);
+    // 規則看身分（學生可以用跟帳號一樣的初始密碼），由後端檢查
+    if (!password) return notify('請輸入新密碼', false);
     if (await adminCall('PATCH', drawerUrl(), { password })) {
         $id('editUserPassword').value = '';
         // 重設的是自己：這張登入已經失效，下一個請求會帶回登入畫面
