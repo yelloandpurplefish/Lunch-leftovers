@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
+    <title>關於我們｜學校午餐零廚餘管理系統</title>
+    <link rel="icon" type="image/png" href="icon.png">
+    <link rel="apple-touch-icon" href="icon.png">
+
+    <link rel="stylesheet" href="style.css">
+</head>
+<!-- 關於我們：不用登入就看得到。
+     上方是首頁開場播的那支宣傳影片（同一個 YouTube 網址，改成一般播放、不自動全螢幕），往下是計劃概述。
+     後端的 CSP 不允許內聯 script 與 style 屬性：這一頁不需要 JavaScript，樣式全部在 style.css 的「關於我們」段落。 -->
+<body class="about-page">
+
+<header class="app-bar">
+    <div class="brand">
+        <h1>🌱 <span class="brand-long">學校午餐</span>零廚餘<span class="brand-long">管理系統</span></h1>
+        <p>珍惜食物｜守護地球</p>
+    </div>
+    <a class="back-link" href="./">← 回到系統</a>
+</header>
+
+<main class="about-main">
+
+    <section class="about-card about-video" aria-labelledby="aboutVideoTitle">
+        <p class="about-eyebrow">關於我們</p>
+        <h2 id="aboutVideoTitle">宣傳影片</h2>
+        <div class="about-video-frame">
+            <iframe src="https://www.youtube.com/embed/3jiwUQu6kIQ" title="宣傳影片" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+        </div>
+        <p class="field-hint">第一次進網站時播放的就是這支影片。</p>
+    </section>
+
+    <section class="about-card" aria-labelledby="aboutPlanTitle">
+        <h2 id="aboutPlanTitle">計劃概述</h2>
+        <!-- 中文段落不要在句子中間換行：原始碼的換行會變成一個空白 -->
+        <p class="about-lead">「學校午餐零廚餘管理系統」是全校師生和家長一起減少午餐剩食的校園計劃：每天記下剩了多少，讓吃乾淨有看得見的回饋，再用這些數字讓供餐更剛好。</p>
+
+        <h3>計劃緣起</h3>
+        <p>營養午餐每天都有吃不完的飯菜。剩下多少？哪一班剩得多？有沒有越來越少？以前很難說清楚。倒掉的不只是食物，種植、運送、烹煮時排出的碳也一起浪費了。</p>
+        <p>所以我們想讓每個人都看得到自己和全班剩了多少，也讓「把午餐吃完」這件事得到具體的回饋。</p>
+    </section>
+
+    <section class="about-card" aria-labelledby="aboutGoalTitle">
+        <h2 id="aboutGoalTitle">計劃目標</h2>
+        <ul class="about-goals">
+            <li>
+                <span class="about-goal-icon" aria-hidden="true">🔍</span>
+                <h3>剩食看得見</h3>
+                <p>每位學生吃完拍一張餐盤，每班每天量一次全班剩食，數字每天累積成趨勢。</p>
+            </li>
+            <li>
+                <span class="about-goal-icon" aria-hidden="true">🪙</span>
+                <h3>惜食有回饋</h3>
+                <p>餐盤吃得越乾淨，拿到的 ESG 幣越多，可以兌換禮物或轉幸運輪盤。</p>
+            </li>
+            <li>
+                <span class="about-goal-icon" aria-hidden="true">🍱</span>
+                <h3>供餐更剛好</h3>
+                <p>依每班當天的出缺席算出供餐人數，產出給團膳參考的建議供應量。</p>
+            </li>
+            <li>
+                <span class="about-goal-icon" aria-hidden="true">👨‍👩‍👧</span>
+                <h3>家長一起來</h3>
+                <p>家長每天簽到為孩子加油，也可以分享物資，成為學校的獎品。</p>
+            </li>
+        </ul>
+    </section>
+
+    <section class="about-card" aria-labelledby="aboutFlowTitle">
+        <h2 id="aboutFlowTitle">一天怎麼運作</h2>
+        <ol class="about-steps">
+            <li>
+                <h3>看菜單</h3>
+                <p>首頁有今日菜單，也依每個人的體位算出建議攝取的熱量。</p>
+            </li>
+            <li>
+                <h3>拍餐盤</h3>
+                <p>吃完拍一張自己的餐盤，系統辨識剩下多少並發 ESG 幣。一天拍一次，照片只用來辨識，不會存下來。</p>
+            </li>
+            <li>
+                <h3>量全班剩食</h3>
+                <p>午餐長把全班的剩食倒進同一個廚餘桶，用物聯網秤或手動輸入，一天記一次。</p>
+            </li>
+            <li>
+                <h3>看見進步</h3>
+                <p>排行榜、剩餘量變化、碳排量、光盤率：看自己和全班是不是越剩越少。</p>
+            </li>
+            <li>
+                <h3>換獎勵</h3>
+                <p>用 ESG 幣在兌換商城換禮物，或轉惜食幸運輪盤。</p>
+            </li>
+        </ol>
+    </section>
+
+    <section class="about-card" aria-labelledby="aboutRoleTitle">
+        <h2 id="aboutRoleTitle">誰會用到</h2>
+        <dl class="about-roles">
+            <div><dt>學生</dt><dd>拍餐盤、看排行，用 ESG 幣兌換或抽獎。</dd></div>
+            <div><dt>午餐長</dt><dd>由班上的學生擔任，每天記錄全班剩食。</dd></div>
+            <div><dt>導師</dt><dd>看本班同學的餐盤結果。</dd></div>
+            <div><dt>家長</dt><dd>每日簽到、看孩子的今日午餐、分享物資。</dd></div>
+            <div><dt>管理員</dt><dd>管理名冊與帳號、出缺席、獎勵、公告與報表。</dd></div>
+            <div><dt>技術員</dt><dd>維護物聯網秤等設備。</dd></div>
+        </dl>
+    </section>
+
+    <section class="about-card" aria-labelledby="aboutNumTitle">
+        <h2 id="aboutNumTitle">數字怎麼算</h2>
+        <dl class="about-formulas">
+            <div>
+                <dt>餐盤四級</dt>
+                <dd>光盤（剩 0–3%）、剩一點（4–20%）、剩不少（21–49%）、剩一半以上（50% 以上）。每一級給幾個 ESG 幣由學校設定。</dd>
+            </div>
+            <div>
+                <dt>光盤率</dt>
+                <dd><span class="about-eq">餐盤剩 0–3% 的人數 ÷ 全班人數</span></dd>
+            </div>
+            <div>
+                <dt>碳排量</dt>
+                <dd><span class="about-eq">人均剩食克數 × 2.5 ＝ 二氧化碳當量（g&nbsp;CO₂e）</span>比上學期少剩多少，就少排多少。</dd>
+            </div>
+            <div>
+                <dt>供餐人數</dt>
+                <dd><span class="about-eq">班級人數 − 當天請假缺席的人數</span>團膳建議量就是用這個人數算的。</dd>
+            </div>
+        </dl>
+    </section>
+
+    <footer class="about-foot">
+        <p>珍惜食物，守護地球。</p>
+        <a class="about-back" href="./">回到系統</a>
+    </footer>
+
+</main>
+
+</body>
+</html>

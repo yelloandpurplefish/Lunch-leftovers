@@ -20,7 +20,7 @@
 
 <!-- 開場全螢幕影片 -->
 <div id="introVideo" class="intro-video">
-    <iframe src="https://www.youtube.com/embed/KZJbAjEKO-E?si=wZ2T3ekxK63zVt5Z" title="食安宣導影片" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+    <iframe src="https://www.youtube.com/embed/3jiwUQu6kIQ" title="食安宣導影片" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
     <button data-action="skipIntro" class="skip-btn">跳過</button>
 </div>
 
@@ -168,6 +168,9 @@
             </div>
         </div>
 
+        <!-- 不用登入也看得到：計劃概述與宣傳影片 -->
+        <a class="about-entry" href="about.html">ℹ️ 關於我們：計劃概述與宣傳影片</a>
+
     </section>
 
 <nav class="bottom-nav" id="bottomNav">
@@ -190,6 +193,9 @@
     <button data-action="scrollToSection" data-arg="adminZone" data-roles="admin">🛠<br>管理</button>
 
     <button data-action="scrollToSection" data-arg="techZone" data-roles="technician,admin">📡<br>設備</button>
+
+    <!-- 另一個頁面（about.html），不是這頁裡的區塊：用連結，排序時固定放最後（見 app.js applyNavOrder） -->
+    <a class="nav-link" href="about.html" data-roles="student,teacher,admin,parent,technician">ℹ️<br>關於</a>
 
 </nav>
 
@@ -1119,6 +1125,20 @@
             <div id="myReports" class="my-reports"></div>
         </section>
     </aside>
+</div>
+
+<!-- 還沒看過的公告：進網站時全螢幕跳出來，按「我知道了」才算看過（見 app.js maybeShowNoticePopup） -->
+<div id="noticePopup" class="notice-popup hidden" role="dialog" aria-modal="true" aria-labelledby="noticePopupTitle">
+    <div class="notice-popup-panel">
+        <div class="notice-popup-head">
+            <h2 id="noticePopupTitle">🔔 你有 <span id="noticePopupCount">0</span> 則新公告</h2>
+            <p class="field-hint">看完按最下面的「我知道了」。之後想再看，按右上角的&nbsp;🔔。</p>
+        </div>
+        <div id="noticePopupList" class="notice-list notice-popup-list" tabindex="0" aria-label="新公告"></div>
+        <div class="notice-popup-actions">
+            <button type="button" data-action="dismissNoticePopup" id="noticePopupOk">我知道了</button>
+        </div>
+    </div>
 </div>
 
 

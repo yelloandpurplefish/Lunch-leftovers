@@ -123,6 +123,8 @@ async function enterApp() {
   showLoggedInState();
   await refreshAll({ quiet: true });
   startLiveRefresh();
+  // 有還沒看過的公告就全螢幕跳出來（開場影片還在播的話，等影片收起來再跳）
+  maybeShowNoticePopup();
 }
 
 // 舊名稱：測試與舊的按鈕還會呼叫
@@ -287,6 +289,8 @@ function clearUserContent() {
     if (dot) dot.classList.add('hidden');
     const drawer = document.getElementById('noticeDrawer');
     if (drawer) drawer.classList.add('hidden');
+    hideNoticePopup();
+    ['noticePopupList', 'noticePopupCount'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ''; });
     ['trendToday', 'carbonToday'].forEach((id) => { const el = document.getElementById(id); if (el) el.className = 'trend-today'; });
     resetLotteryState();
     weighState = null;
@@ -1032,6 +1036,90 @@ function closeNotices() {
 document.addEventListener('keydown', (e) => {
     const drawer = document.getElementById('noticeDrawer');
     if (e.key === 'Escape' && drawer && !drawer.classList.contains('hidden')) closeNotices();
+});
+
+// ── 還沒看過的公告：進網站時全螢幕跳出來 ─────────────────────────────
+//
+// 每次「進網站」（重新整理、登入、換好密碼）問一次：有還沒看過的公告，就整個畫面蓋上來列出那幾則，
+// 按「我知道了」才標成已讀（跟打開 🔔 面板一樣，全部標成已讀）。沒按就關掉網頁，下次進來還會再跳。
+// 開場影片還在播時先不跳，等影片收起來（closeIntro）再跳，不要兩層全螢幕疊在一起。
+// 已經在網站裡、用到一半才收到的公告不跳（不打斷正在做的事），只亮 🔔 的綠點。
+
+let noticePopupPending = false;     // 公告已經準備好，但開場影片還蓋著
+let noticePopupReturnFocus = null;
+
+const noticePopupEl = () => document.getElementById('noticePopup');
+const noticePopupOpen = () => { const p = noticePopupEl(); return Boolean(p && !p.classList.contains('hidden')); };
+const introShowing = () => { const v = document.getElementById('introVideo'); return Boolean(v && !v.classList.contains('hidden')); };
+
+async function maybeShowNoticePopup() {
+    if (!currentUser || currentUser.mustChangePassword) return;
+    const uid = currentUser.uid;
+    let d;
+    try {
+        d = await apiRequest('/notices', 'GET');
+    } catch (error) { return; }      // 拿不到就算了：🔔 的綠點還是會亮
+    // 等回應的時候登出或換了人，就不要把上一個人的公告跳出來
+    if (!currentUser || currentUser.uid !== uid || !d || !d.success) return;
+    const unread = (d.notices || []).filter((n) => n.unread);
+    const list = document.getElementById('noticePopupList');
+    if (!unread.length || !list) return;
+    const count = document.getElementById('noticePopupCount');
+    if (count) count.textContent = String(unread.length);
+    setHtml(list, html.join(unread.map((n) => html`
+            <article class="notice-item unread">
+                <p class="notice-meta">${n.kind === 'personal' ? html`<span class="notice-kind">個人通知</span>` : ''}${fmtTime(n.createdAt)}</p>
+                <h4>${n.title}</h4>
+                <p class="notice-body">${n.body}</p>
+            </article>`)));
+    if (introShowing()) { noticePopupPending = true; return; }
+    openNoticePopup();
+}
+
+function openNoticePopup() {
+    const popup = noticePopupEl();
+    if (!popup || !currentUser) return;
+    noticePopupPending = false;
+    noticePopupReturnFocus = document.activeElement;
+    popup.classList.remove('hidden');
+    document.body.classList.add('notice-popup-open');
+    const list = document.getElementById('noticePopupList');
+    if (list) list.scrollTop = 0;
+    const ok = document.getElementById('noticePopupOk');
+    if (ok) ok.focus();
+}
+
+/** 按「我知道了」：收起來、全部標成已讀、🔔 的綠點跟著更新。 */
+async function dismissNoticePopup() {
+    hideNoticePopup();
+    try {
+        await apiRequest('/notices/seen', 'POST');
+    } catch (error) { /* 沒標到也沒關係：下次進網站會再跳一次 */ }
+    loadNoticeBadge();
+}
+
+/** 只收起畫面，不標已讀（登出時用）。 */
+function hideNoticePopup() {
+    noticePopupPending = false;
+    const popup = noticePopupEl();
+    if (popup) popup.classList.add('hidden');
+    document.body.classList.remove('notice-popup-open');
+    const back = noticePopupReturnFocus;
+    noticePopupReturnFocus = null;
+    if (back && typeof back.focus === 'function' && document.contains(back)) back.focus();
+}
+
+// 開著的時候：Esc 等於「我知道了」；Tab 只在公告列表與按鈕之間切換，不會跑到被蓋住的畫面
+document.addEventListener('keydown', (e) => {
+    if (!noticePopupOpen()) return;
+    if (e.key === 'Escape') { e.preventDefault(); dismissNoticePopup(); return; }
+    if (e.key !== 'Tab') return;
+    const stops = [document.getElementById('noticePopupList'), document.getElementById('noticePopupOk')].filter(Boolean);
+    if (!stops.length) return;
+    e.preventDefault();
+    const i = stops.indexOf(document.activeElement);
+    const next = e.shiftKey ? (i <= 0 ? stops.length - 1 : i - 1) : (i + 1) % stops.length;
+    stops[next].focus();
 });
 
 async function submitReport() {
@@ -2411,6 +2499,8 @@ function closeIntro() {
     intro.classList.add('hidden');
     const iframe = intro.querySelector('iframe');
     if (iframe) iframe.remove();
+    // 影片播的時候已經登入（重新整理）而且有沒看過的公告：影片收起來才跳
+    if (noticePopupPending) openNoticePopup();
 }
 
 function skipIntro() {
@@ -2778,7 +2868,7 @@ function applyRoleView() {
     const tags = viewTags(currentUser);
     const sees = (allowed) => allowed.some((t) => tags.includes(t));
 
-    document.querySelectorAll('#bottomNav button[data-roles]').forEach((btn) => {
+    document.querySelectorAll('#bottomNav [data-roles]').forEach((btn) => {
         btn.classList.toggle('hidden', !sees(btn.dataset.roles.split(',')));
     });
 
@@ -2859,6 +2949,8 @@ function applyNavOrder(order) {
         .sort((a, b) => (rank.has(a.dataset.arg) ? rank.get(a.dataset.arg) : 99)
                       - (rank.has(b.dataset.arg) ? rank.get(b.dataset.arg) : 99))
         .forEach((btn) => nav.appendChild(btn));
+    // 「關於」是連到另一頁的連結，不跟著區塊排序，固定在最後
+    nav.querySelectorAll('a.nav-link').forEach((a) => nav.appendChild(a));
 }
 
 function applyRoleOrder(role) {
@@ -3910,6 +4002,7 @@ const ACTION_HANDLERS = {
     dismissAnnouncement: () => dismissAnnouncement(),
     openNotices: () => openNotices(),
     closeNotices: () => closeNotices(),
+    dismissNoticePopup: () => dismissNoticePopup(),
     submitReport: () => submitReport(),
     saveLotteryState: () => saveLotteryState(),
     // 個人英雄榜、班際排行

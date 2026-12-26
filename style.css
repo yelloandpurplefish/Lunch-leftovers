@@ -4109,3 +4109,252 @@ html{
 /* 第一次登入：設定新密碼 */
 .auth-form-title{ margin:0 0 8px; font-size:18px; color:#2e7d32; }
 #changePasswordForm .link-btn{ padding:0 2px; }
+
+/* ── 底部導覽的「關於」與登入畫面的「關於我們」入口 ──────────────────
+   「關於」是連到 about.html 的連結（另一頁），外觀跟導覽按鈕一樣 */
+.bottom-nav .nav-link{
+    flex:1 1 0;
+    min-width:0;
+    padding:6px 2px;
+    border-radius:8px;
+    color:#2e7d32;
+    font-size:13px;
+    line-height:normal;
+    text-align:center;
+    text-decoration:none;
+    transition:background .2s;
+}
+.bottom-nav .nav-link:hover{ color:#1b5e20; background:rgba(76,175,80,.1); }
+@media (max-height:480px) and (orientation:landscape){
+    .bottom-nav .nav-link{ font-size:11px; padding:4px 8px; }
+}
+.about-entry{
+    display:inline-block;
+    margin-top:18px;
+    padding:8px 16px;
+    border-radius:999px;
+    background:rgba(255,255,255,.75);
+    color:var(--brand);
+    font-size:15px;
+    text-decoration:none;
+}
+.about-entry:hover{ background:var(--brand-soft); text-decoration:underline; }
+
+/* ── 還沒看過的公告：進網站時全螢幕跳出來 ─────────────────────────
+   比公告面板（.drawer 1200）高、比提示（.toast 1300）與開場影片低。
+   手機上整面都是公告；桌機上中間一欄是公告，兩邊是淡綠底，一樣蓋住整個畫面。 */
+.notice-popup{
+    position:fixed;
+    inset:0;
+    z-index:1250;
+    display:flex;
+    justify-content:center;
+    background:linear-gradient(#dff6df, #f5fff5);
+    padding:env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+}
+.notice-popup-panel{
+    width:min(100%, 760px);
+    height:100%;
+    display:flex;
+    flex-direction:column;
+    background:#fff;
+    box-shadow:0 0 28px rgba(30,60,40,.14);
+    text-align:left;
+}
+.notice-popup-head{
+    padding:22px var(--gutter) 12px;
+    border-bottom:1px solid var(--line);
+}
+.notice-popup-head h2{ margin:0 0 4px; font-size:24px; color:var(--brand); text-wrap:balance; }
+.notice-popup-head .field-hint{ margin:0; }
+.notice-popup-list{
+    flex:1 1 auto;
+    min-height:0;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+    padding:16px var(--gutter);
+}
+.notice-popup-list:focus-visible{ outline:2px solid var(--brand-2); outline-offset:-4px; }
+.notice-popup .notice-item{ padding:14px 16px; }
+.notice-popup .notice-item h4{ font-size:18px; }
+.notice-popup .notice-body{ font-size:16px; line-height:1.7; }
+.notice-popup-actions{
+    padding:12px var(--gutter) calc(14px + env(safe-area-inset-bottom, 0px));
+    border-top:1px solid var(--line);
+}
+.notice-popup-actions button{
+    width:100%;
+    margin:0;
+    padding:14px;
+    border-radius:var(--radius-sm);
+    font-size:18px;
+    font-weight:bold;
+}
+.notice-popup-actions button:hover{ transform:none; }
+body.notice-popup-open{ overflow:hidden; }
+@media (max-width:600px){
+    .notice-popup-head{ padding-top:16px; }
+    .notice-popup-head h2{ font-size:21px; }
+}
+
+/* ══ 關於我們（about.html）══════════════════════════════════════════
+   不用登入就看得到的獨立頁面：沒有底部導覽，卡片外觀跟系統裡的卡片一樣。 */
+body.about-page{ padding-bottom:env(safe-area-inset-bottom, 0px); }
+.app-bar .back-link{
+    flex-shrink:0;
+    padding:7px 14px;
+    border-radius:999px;
+    background:#fff;
+    color:var(--brand);
+    font-size:14px;
+    font-weight:bold;
+    text-decoration:none;
+    white-space:nowrap;
+}
+.app-bar .back-link:hover{ background:var(--brand-soft); }
+
+.about-main{
+    width:min(100% - var(--gutter) * 2, var(--card-max));
+    margin:var(--stack) auto;
+    display:flex;
+    flex-direction:column;
+    gap:var(--stack);
+}
+.about-card{
+    min-width:0;
+    padding:var(--card-pad);
+    border:1px solid var(--line);
+    border-radius:var(--radius);
+    background:#fff;
+    box-shadow:var(--card-shadow);
+    color:var(--ink);
+    text-align:left;
+}
+.about-card h2{ margin:0 0 12px; font-size:22px; color:var(--brand); }
+.about-card h3{ margin:18px 0 6px; font-size:17px; color:var(--ink); }
+.about-card p{ font-size:16px; line-height:1.8; max-width:40em; }
+.about-card p + p{ margin-top:8px; }
+.about-card .about-eyebrow{
+    margin:0 0 2px;
+    color:var(--muted);
+    font-size:14px;
+    font-weight:bold;
+    letter-spacing:.08em;
+}
+.about-card .about-lead{ font-size:17px; }
+
+/* 影片：16:9，寬度跟卡片一樣 */
+.about-video-frame{
+    position:relative;
+    width:100%;
+    max-width:100%;
+    aspect-ratio:16 / 9;
+    margin:4px 0 8px;
+    border-radius:var(--radius-sm);
+    overflow:hidden;
+    background:#000;
+}
+.about-video-frame iframe{ position:absolute; inset:0; width:100%; height:100%; border:0; }
+.about-video .field-hint{ margin:0; }
+
+/* 四個目標：桌機兩欄，手機一欄 */
+.about-goals{
+    list-style:none;
+    display:grid;
+    grid-template-columns:repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap:12px;
+}
+.about-goals li{
+    min-width:0;
+    padding:14px 16px;
+    border:1px solid var(--line);
+    border-radius:var(--radius-sm);
+    background:var(--soft);
+}
+.about-goals h3{ margin:4px 0; color:var(--brand); }
+.about-goals p{ font-size:15px; line-height:1.7; }
+.about-goal-icon{ font-size:26px; line-height:1; }
+
+/* 一天的流程：左邊是圓形的步驟編號，用一條線串起來 */
+.about-steps{ list-style:none; counter-reset:step; }
+.about-steps li{
+    counter-increment:step;
+    position:relative;
+    min-width:0;
+    padding:0 0 16px 50px;
+}
+.about-steps li::before{
+    content:counter(step);
+    position:absolute;
+    left:0; top:0;
+    width:34px; height:34px;
+    border-radius:50%;
+    background:var(--brand);
+    color:#fff;
+    font-weight:bold;
+    font-size:16px;
+    line-height:34px;
+    text-align:center;
+}
+.about-steps li:not(:last-child)::after{
+    content:"";
+    position:absolute;
+    left:16px; top:38px; bottom:4px;
+    width:2px;
+    background:var(--brand-soft);
+}
+.about-steps li:last-child{ padding-bottom:0; }
+.about-steps h3{ margin:5px 0 2px; }
+.about-steps p{ font-size:15px; line-height:1.7; }
+
+/* 身分與公式：左欄名稱、右欄說明；手機上疊成上下 */
+.about-roles > div,
+.about-formulas > div{
+    display:grid;
+    grid-template-columns:7em minmax(0, 1fr);
+    gap:4px 14px;
+    padding:10px 0;
+    border-top:1px solid var(--line);
+}
+.about-roles > div:first-child,
+.about-formulas > div:first-child{ border-top:0; padding-top:0; }
+.about-roles dt,
+.about-formulas dt{ font-weight:bold; color:var(--brand); }
+.about-roles dd,
+.about-formulas dd{ min-width:0; font-size:15px; line-height:1.7; }
+.about-eq{
+    display:block;
+    width:fit-content;
+    max-width:100%;
+    margin:0 0 4px;
+    padding:4px 10px;
+    border-radius:8px;
+    background:var(--brand-soft);
+    color:var(--ink);
+    font-weight:bold;
+    overflow-wrap:anywhere;
+}
+@media (max-width:480px){
+    .about-roles > div,
+    .about-formulas > div{ grid-template-columns:minmax(0, 1fr); }
+}
+
+.about-foot{
+    display:flex;
+    flex-wrap:wrap;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    padding:4px 4px var(--stack);
+    color:var(--muted);
+    font-size:15px;
+}
+.about-back{
+    padding:10px 20px;
+    border-radius:999px;
+    background:var(--brand-2);
+    color:#fff;
+    font-weight:bold;
+    text-decoration:none;
+}
+.about-back:hover{ background:var(--brand); }
