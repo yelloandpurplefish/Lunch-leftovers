@@ -20,7 +20,7 @@
 
 <!-- 開場全螢幕影片 -->
 <div id="introVideo" class="intro-video">
-    <iframe src="https://www.youtube.com/embed/3jiwUQu6kIQ" title="食安宣導影片" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+    <iframe src="https://www.youtube.com/embed/agu2ys_b1FQ" title="食安宣導影片" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
     <button data-action="skipIntro" class="skip-btn">跳過</button>
 </div>
 
@@ -71,13 +71,14 @@
                 </div>
                 <p class="field-hint login-example">
                     學生帳號是<strong>班級＋座號，共 5 碼</strong>（302 班 15 號 → <code>30215</code>）。
-                    <strong>第一次登入的密碼跟帳號一樣</strong>（也是 <code>30215</code>），
-                    登入後要先設定自己的新密碼，之後就用新密碼登入。
+                    <!-- 【暫停】首次登入強制改密碼：原本這句後面是「登入後要先設定自己的新密碼，之後就用新密碼登入。」 -->
+                    <strong>學校給的密碼跟帳號一樣</strong>（也是 <code>30215</code>）。
                     家長用註冊時的 Email 登入。
                 </p>
                 <button data-action="handleLogin" class="auth-btn">登入</button>
                 <p id="loginError" class="error-message"></p>
-                <p class="field-hint">忘記密碼請找管理員重設；重設後第一次登入，一樣要先設定新密碼。</p>
+                <!-- 【暫停】首次登入強制改密碼：原本是「忘記密碼請找管理員重設；重設後第一次登入，一樣要先設定新密碼。」 -->
+                <p class="field-hint">忘記密碼請找管理員重設。</p>
             </div>
 
             <!-- 第一次登入（或被管理員重設後）：先把學校發的密碼換成自己的，才進得去 -->
@@ -144,8 +145,9 @@
 
                 <div id="parentRegisterFields" class="parent-register-fields">
                     <p class="field-hint">
-                        孩子的帳號（班級＋座號 5 碼）與<strong>孩子自己設定的密碼</strong>，用來確認你是這位學生的家長。
-                        孩子還沒登入過、還在用學校給的密碼的話，請孩子先登入一次、設定新密碼。
+                        <!-- 【暫停】首次登入強制改密碼：原本是「與<strong>孩子自己設定的密碼</strong>」，下一行還有
+                             「孩子還沒登入過、還在用學校給的密碼的話，請孩子先登入一次、設定新密碼。」 -->
+                        孩子的帳號（班級＋座號 5 碼）與<strong>孩子登入用的密碼</strong>，用來確認你是這位學生的家長。
                     </p>
                     <div class="form-group">
                         <label for="parentStudentAccount">孩子的帳號：</label>
@@ -227,6 +229,12 @@
         </div>
         <span class="field-hint">拍餐盤的結果與家長簽到都會發 ESG 幣，可以拿去兌換或抽獎。
             班排、校排、家長簽到都是本週獲得的幣（花掉不會掉名次）。</span>
+    </div>
+
+    <!-- 家長的話：家長簽到時寫給孩子的話，最近 7 天（app.js 的 loadParentMessages）。沒有就整張不顯示 -->
+    <div class="task parent-msg hidden" id="parentMsgCard">
+        <h2 id="parentMsgTitle">💌 家長的話</h2>
+        <div id="parentMsgList"></div>
     </div>
 
     <div class="menu">
@@ -529,6 +537,12 @@
 
 </div>
 
+<!-- 打菜志工表：本班今天每道菜每人幾匙、全班共幾匙（app.js 的 loadServingSheet） -->
+<div class="reward serving-sheet" id="leaderServingBox">
+    <h2>🥄 今日打菜表</h2>
+    <div id="leaderServingSheet">載入中...</div>
+</div>
+
 </section>
 
     <!-- 老師：本班今天的餐盤結果（唯讀；判定以學生拍的餐盤為準，不再逐生勾選） -->
@@ -546,6 +560,12 @@
         <div id="classPlateSummary" class="stat-row"></div>
 
         <div id="classPlateList"><p>載入中...</p></div>
+
+        <!-- 打菜志工表：跟午餐長專區同一張（app.js 的 loadServingSheet） -->
+        <section class="serving-sheet teacher-serving" aria-labelledby="teacherServingTitle">
+            <h3 id="teacherServingTitle">🥄 今日打菜表</h3>
+            <div id="teacherServingSheet">載入中...</div>
+        </section>
 
     </div>
 
@@ -675,7 +695,8 @@
                 <label id="newUserSeatField">座號 <input type="text" id="newUserSeat" placeholder="例如 05"></label>
                 <button data-action="createUserByAdmin">建立帳號</button>
                 <p class="field-hint">
-                    初始密碼第一次登入時要換成自己的。學生可以用學校的預設（班級＋座號，跟帳號一樣）；
+                    <!-- 【暫停】首次登入強制改密碼：原本開頭是「初始密碼第一次登入時要換成自己的。」 -->
+                    學生可以用學校的預設（班級＋座號，跟帳號一樣）；
                     老師、技術員、管理員至少 8 個字元，不能跟帳號一樣。
                     家長請由家長自行註冊（要驗證孩子資料）；建立後可以在家長的操作面板改綁定。
                 </p>
@@ -790,8 +811,9 @@
                 <p class="field-hint">
                     從 Google 試算表抓取學號、密碼、班級、座號、姓名、性別、年齡、身高、體重（Gmail 選填），
                     並自動計算 BMI 後存入。以 <strong>學號</strong> 認人，學號就是學生的登入帳號。
-                    密碼欄填學校發的初始密碼（預設是班級＋座號，跟學號一樣），學生第一次登入時要換成自己的。
-                    密碼只在新建帳號、或表上那一格有改時才會寫入（等於重設密碼，該生其他裝置會被登出，下次登入要再換一次）。
+                    <!-- 【暫停】首次登入強制改密碼：原本這兩句還有「學生第一次登入時要換成自己的」「下次登入要再換一次」 -->
+                    密碼欄填學校發的初始密碼（預設是班級＋座號，跟學號一樣）。
+                    密碼只在新建帳號、或表上那一格有改時才會寫入（等於重設密碼，該生其他裝置會被登出）。
                     不會動到幣、角色，也不會動到試算表裡沒有的學生。
                 </p>
                 <div class="sync-actions">
@@ -886,9 +908,8 @@
         <div class="admin-pane hidden" id="adminPane-exports">
             <section class="admin-section">
                 <h3>🍱 團膳建議供應量（Excel）</h3>
-                <p class="field-hint">逐班列出每道菜要準備多少（最後是全校合計），給團膳業者叫餐參考。
-                    人數扣掉「出缺席」登記的缺席，可以先登記、再匯出未來的總表。
-                    主食每人 180 公克，其他菜一匙 150 公克（兩個數字在「設定」可調）；兩道副菜依體位增減半匙，湯以碗數表示。</p>
+                <!-- 中文句子不要在中間換行：原始碼的換行會變成一個空白 -->
+                <p class="field-hint">逐班列出每道菜要準備多少（最後是全校合計），給團膳業者叫餐參考。人數扣掉「出缺席」登記的缺席，可以先登記、再匯出未來的總表。主食每人 2 飯匙（130 公克），其他菜一匙 150 公克（兩個公克數在「設定」可調）；兩道副菜依體位增減半匙，湯以碗數表示。每班會標出有來吃的學生各體位幾人（標準、過輕、過重）。</p>
                 <div class="form-row">
                     <label for="exportSupplyDate">日期</label>
                     <input type="date" id="exportSupplyDate">
@@ -911,6 +932,19 @@
                     </div>
                     <p id="supplyScopeResult" class="verify-result"></p>
                 </details>
+            </section>
+            <section class="admin-section">
+                <h3>🥄 打菜志工表（Excel）</h3>
+                <p class="field-hint">給各班打菜志工看的每人份量，重點是匙數：每班每道菜一列，有每人建議量（標準、過輕、過重）和全班合計。主食 2 飯匙、主菜 1 匙、副菜一 1 匙、副菜二 1 匙、青菜 1 匙、湯 1 碗。班級範圍和人數跟上面的團膳建議供應量一樣。這張表會發到班上，所以不寫各體位的人數。午餐長和導師在自己的頁面也看得到本班今天的打菜表。</p>
+                <div class="form-row">
+                    <label for="exportServingDate">日期</label>
+                    <input type="date" id="exportServingDate">
+                    <label><input type="radio" name="exportServingRange" value="day" checked> 只匯出這一天</label>
+                    <label><input type="radio" name="exportServingRange" value="week"> 這一天起一週（7 天）</label>
+                    <button data-action="exportServing">⬇️ 下載 Excel</button>
+                </div>
+                <p class="field-hint">檔名帶日期，例如 打菜志工表_2026-12-21.xlsx；一週是 打菜志工表_2026-12-21至2026-12-27.xlsx。</p>
+                <p id="exportServingResult" class="verify-result"></p>
             </section>
             <section class="admin-section">
                 <h3>📝 菜色喜好統計與建議（Excel）</h3>
@@ -1056,13 +1090,13 @@
 
         <div id="childStatus">載入中...</div>
 
-        <label for="parentComment">今天想對孩子的午餐說什麼？<span class="required">必填</span></label>
+        <label for="parentComment">今天想對孩子說什麼？<span class="required">必填</span></label>
 
         <textarea id="parentComment" rows="3" maxlength="200"
-                  placeholder="例如：今天孩子說湯很好喝，但青菜有點鹹"></textarea>
+                  placeholder="例如：今天的青菜也要吃完喔，加油！"></textarea>
 
         <p class="field-hint">
-            寫完才能完成簽到。<span id="parentCommentCount">0</span>/200 字，至少 5 個字。
+            寫完才能完成簽到，<strong>孩子登入後會在首頁的「家長的話」看到</strong>。<span id="parentCommentCount">0</span>/200 字，至少 5 個字。
         </p>
 
         <button data-action="parentSignIn" id="parentSignInBtn">今日簽到</button>

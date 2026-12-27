@@ -113,10 +113,15 @@ backend/
 登入後只能打 `GET /api/user/profile`、`change-password`、`logout`，其他 API 回 403（`code: MUST_CHANGE_PASSWORD`），
 換好才放行。孩子還在用學校給的密碼時，家長註冊與 verify-student 回 409。
 沒有忘記密碼：忘記了由管理員重設，重設後下次登入要再換一次。
+**【暫停中】**（2026-12-27 起）上面的 403 與 409 都註解掉了：學校給的密碼也能用全部 API、也能拿來綁家長。
+`mustChangePassword` 照樣記著，恢復時搜尋「【暫停】」。
 
 ### 使用者相關
 
 - `GET /api/user/profile` - 自己的資料（唯讀）
+- `GET /api/user/parent-messages` - 學生：家長最近 7 天簽到時寫給我的話（首頁「家長的話」）
+- `GET /api/menu/serving-sheet` - 打菜志工表：本班今天每道菜每人幾匙、全班合計（本班午餐長、導師；管理員用 `classId` 指定）
+- `GET /api/admin/export/serving?date=&range=day|week` - 打菜志工表 Excel（管理員）
 
 ## 🔐 認證方式
 

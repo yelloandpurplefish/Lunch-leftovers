@@ -4361,7 +4361,7 @@ body.about-page{ padding-bottom:env(safe-area-inset-bottom, 0px); }
 }
 .about-back:hover{ background:var(--brand); }
 
-/* 關於我們：關注更多議題（兩支延伸影片，桌機兩欄、手機一欄） */
+/* 關於我們：關注更多議題（兩支延伸影片，桌機兩欄、手機一欄；好站連結開新分頁） */
 .about-card .about-source{ margin-top:6px; font-size:13px; }
 .about-source a{ color:var(--brand); }
 .about-issue-videos{
@@ -4371,17 +4371,26 @@ body.about-page{ padding-bottom:env(safe-area-inset-bottom, 0px); }
     margin-top:4px;
 }
 .about-issue-video{ min-width:0; margin:0; }
-.about-issue-video figcaption{ font-size:14px; color:var(--muted); }
-/* 影片還沒給網址：同樣 16:9 的虛線框，不是黑底 */
-.about-video-frame.about-slot-empty{
-    display:flex;
-    align-items:center;
-    justify-content:center;
-    border:2px dashed var(--line);
+.about-issue-video figcaption{ font-size:15px; font-weight:bold; color:var(--ink); line-height:1.5; }
+.about-issue-video figcaption small,
+.about-links small{ display:block; font-size:13px; font-weight:normal; color:var(--muted); }
+.about-links{ list-style:none; display:flex; flex-direction:column; gap:8px; }
+.about-links li{ min-width:0; }
+.about-links a{
+    display:block;
+    padding:12px 14px;
+    border:1px solid var(--line);
+    border-radius:var(--radius-sm);
     background:var(--soft);
-    color:var(--muted);
+    color:var(--ink);
+    text-decoration:none;
     font-size:15px;
+    font-weight:bold;
+    line-height:1.5;
+    overflow-wrap:anywhere;
 }
+.about-links a::before{ content:"▶ "; color:#c4302b; }
+.about-links a:hover{ border-color:var(--brand-2); background:var(--brand-soft); }
 
 /* ── 每天要做的事做完了：帶去「關於我們」的提示 ─────────────────────
    比公告面板（.drawer 1200）高、比進網站的公告（.notice-popup 1250）低 */
@@ -4431,3 +4440,59 @@ body.about-page{ padding-bottom:env(safe-area-inset-bottom, 0px); }
 }
 .about-prompt-actions .about-prompt-later:hover{ background:var(--soft); color:var(--ink); transform:none; }
 body.about-prompt-open{ overflow:hidden; }
+
+/* ===== 家長的話（學生首頁）：家長簽到時寫給孩子的話 ===== */
+.task.parent-msg{ text-align:left; }
+.task.parent-msg h2{ margin-bottom:12px; }
+.parent-msg-list{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px; }
+.parent-msg-list li{
+    padding:12px 14px;
+    border-radius:var(--radius-sm);
+    background:var(--soft);
+    border:1px solid var(--line);
+}
+.parent-msg-list li.is-today{ background:#fff8e1; border-color:#ffe082; }
+.parent-msg-text{ margin:0; font-size:16px; line-height:1.7; color:var(--ink); overflow-wrap:anywhere; }
+.parent-msg-meta{ margin:4px 0 0; font-size:13px; color:var(--muted); }
+
+/* ===== 打菜志工表（午餐長專區、導師頁面）：重點是匙數 ===== */
+.serving-sheet{ text-align:left; }
+#leaderServingBox{ margin-top:var(--stack); }
+.teacher-serving{ margin-top:var(--stack); padding-top:16px; border-top:1px solid var(--line); }
+.teacher-serving h3{ margin:0 0 6px; color:var(--brand); }
+.serving-head{ margin:0 0 6px; color:var(--muted); font-size:14px; }
+.serving-head strong{ color:var(--ink); font-size:17px; }
+/* 三欄：菜色（欄位名稱在上、菜名在下）、每人（匙數最大，公克與體位增減各一行）、全班合計（靠右） */
+.serving-table{ min-width:300px; }
+.serving-table th,
+.serving-table td{ text-align:left; }
+.serving-table th{ padding:9px 10px; font-size:14px; }
+.serving-table td{ padding:10px; border-bottom:1px solid var(--line); vertical-align:top; }
+.serving-table .serving-dish .menu-slot{ display:inline-block; margin-bottom:3px; }
+.serving-table .serving-name{ display:block; overflow-wrap:anywhere; }
+.serving-table .serving-per strong{ display:block; font-size:19px; line-height:1.3; color:var(--brand); white-space:nowrap; }
+.serving-table .serving-g{ display:block; font-size:12px; color:var(--muted); white-space:nowrap; }
+.serving-table .serving-adj{ display:block; font-size:13px; color:#8d6e00; white-space:nowrap; }
+.serving-table .serving-total{ text-align:right; font-size:19px; font-weight:bold; white-space:nowrap; }
+.serving-table th.serving-total{ font-size:14px; font-weight:bold; }
+
+/* 關於我們：午餐長的任務、餐盤四級的 ESG 幣 */
+.about-roles .about-duties{ margin:2px 0 0; padding-left:1.3em; list-style:disc; }
+.about-roles .about-duties li{ font-size:15px; line-height:1.7; }
+.about-tiers{ list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+.about-tiers li{
+    display:flex;
+    flex-wrap:wrap;
+    justify-content:space-between;
+    gap:2px 12px;
+    min-width:0;
+    padding:6px 10px;
+    border-radius:8px;
+    background:var(--brand-soft);
+    font-size:15px;
+    line-height:1.6;
+}
+.about-tiers strong{ color:var(--brand); white-space:nowrap; }
+.about-tiers .about-tier-minus{ color:#c62828; }
+/* 證書三項：桌機一排三個，手機一欄 */
+.about-goals.about-certs{ grid-template-columns:repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }

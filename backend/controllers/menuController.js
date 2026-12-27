@@ -13,9 +13,10 @@ const { COL, MENU_SLOTS, SLOT_LABEL, ROLES } = require('../config/schema');
 const { today, isYmd } = require('../lib/dates');
 const { getSettings } = require('../lib/settings');
 const { intakeAdvice } = require('../lib/bmi');
-const { servingPlan } = require('../lib/serving');
+const { servingPlan, bodyGroups, servingSheet } = require('../lib/serving');
 const { getDayMenu } = require('../lib/dailyMenu');
-const { boundStudentOf } = require('../lib/roster');
+const { boundStudentOf, classLabel } = require('../lib/roster');
+const { absencesOn, headcounts } = require('../lib/attendance');
 
 const bad = (res, status, message, extra = {}) =>
   res.status(status).json({ success: false, message, ...extra });
@@ -105,4 +106,57 @@ async function adviceFor(req) {
   };
 }
 
-module.exports = { getTodayMenu };
+/**
+ * GET /api/menu/serving-sheet?date=YYYY-MM-DD（預設今天）
+ * 打菜志工表：本班今天每道菜每人打幾匙（標準、過輕、過重）、全班合計幾匙。
+ * 本班午餐長、導師看自己的班；管理員用 classId 指定（middleware/auth.js 的 requireRecorder）。
+ *
+ * 人數跟團膳建議供應量同一套（lib/attendance.js），份量同今日菜單（lib/serving.js）。
+ * 不回各體位人數，也不回學生名單：午餐長是學生，看份量就能推出誰過輕、誰過重。
+ * 每位同學自己的份量在他首頁的今日菜單。
+ */
+const getServingSheet = async (req, res) => {
+  try {
+    const date = isYmd(req.query.date) ? req.query.date : today();
+    const classId = req.classId;
+    const [menu, settings, classSnap, membersSnap, absences] = await Promise.all([
+      getDayMenu(date),
+      getSettings(),
+      db.collection(COL.classes).doc(classId).get(),
+      db.collection(COL.users).where('classId', '==', classId)
+        .select('role', 'isActive', 'bmi', 'heightCm', 'weightKg', 'age', 'gender').get(),
+      absencesOn(date),
+    ]);
+    if (!classSnap.exists) return bad(res, 404, '查無此班級');
+    const klass = { id: classId, ...classSnap.data() };
+    const students = membersSnap.docs.filter((d) => d.data().role === ROLES.STUDENT)
+      .map((d) => ({ id: d.id, classId, ...d.data() }));
+    const head = headcounts([klass], students, absences).get(classId);
+    const serving = settings.serving || {};
+    const opts = { scoopG: serving.scoopG, stapleG: serving.stapleG };
+    const plan = servingPlan([], opts).summary;
+
+    const base = {
+      success: true,
+      date,
+      classLabel: classLabel(klass.grade, klass.name) || classId,
+      enrolled: head.enrolled,
+      absent: head.absent,
+      servings: head.servings,
+      wholeAbsent: head.whole ? { reason: head.whole.reason || '' } : null,
+      rule: { scoopG: plan.scoopG, stapleG: plan.stapleG, bowlG: plan.bowlG },
+    };
+    if (!menu.served || !menu.dishes.length) {
+      return res.status(200).json({ ...base, served: false, note: menu.note || '', rows: [] });
+    }
+    const dishes = menu.dishes.filter((d) => MENU_SLOTS.includes(d.slot));
+    const rows = servingSheet(dishes, bodyGroups(students, head, settings), opts)
+      .map((x) => ({ ...x, label: SLOT_LABEL[x.slot] || x.slot }));
+    return res.status(200).json({ ...base, served: true, note: menu.note || '', rows });
+  } catch (error) {
+    console.error('取得打菜志工表失敗:', error);
+    return bad(res, 500, '取得打菜志工表失敗');
+  }
+};
+
+module.exports = { getTodayMenu, getServingSheet };

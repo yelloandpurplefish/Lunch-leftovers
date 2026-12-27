@@ -166,11 +166,13 @@ const TUNABLE_DEFAULTS = {
 
   /**
    * 今日菜單的建議打菜量（規則見 lib/serving.js 與下方 SERVING）：
-   *   主食每人 stapleG 公克；其他菜一匙 scoopG 公克，團膳建議供應量用這兩個數字換算總量。
+   *   主食每人 2 飯匙、共 stapleG 公克；其他菜一匙 scoopG 公克，團膳建議供應量用這兩個數字換算總量。
+   *   主食原本是 180 g，2026-12-27 使用者指定改成 2 飯匙 130 g。
+   *   這裡是預設值：管理員在面板「設定」存過 180 的話，要到面板改成 130 才會生效。
    */
   serving: {
     scoopG: 150,
-    stapleG: 180,
+    stapleG: 130,
   },
 
   /**
@@ -297,19 +299,19 @@ const SLOT_CATEGORY = {
 };
 
 /**
- * 每道菜的建議打菜量（使用者指定，2026-12-14）。
- *   主食   每人 stapleG 公克（預設 180 g，管理員面板可調）
- *   主菜   1 匙
- *   副菜一、副菜二  各 1 匙，依體位增減 bmiStepScoop 匙：過重少半匙、過輕多半匙
- *   蔬菜   1 匙
- *   湯品   1 碗
+ * 每道菜的建議打菜量（使用者指定，2026-12-14；主食與湯的公克數 2026-12-27 改）。
+ *   主食   2 飯匙，共 stapleG 公克（預設 130 g，管理員面板可調）
+ *   主菜   1 匙（150 g）
+ *   副菜一、副菜二  各 1 匙（150 g），依體位增減 bmiStepScoop 匙：過重少半匙、過輕多半匙
+ *   蔬菜   1 匙（150 g）
+ *   湯品   1 碗（bowlG，150 g）
  * 只有兩道副菜會依體位增減，其他固定。一匙幾公克見 TUNABLE_DEFAULTS.serving.scoopG。
  * 建議攝取熱量（lib/bmi.js 的 ±50 大卡）是另一個顯示，兩者分開。
  */
 const SERVING = {
-  /** 每個菜單欄位怎麼打：grams＝固定公克（主食）、scoops＝幾匙、bowls＝幾碗。 */
+  /** 每個菜單欄位怎麼打：rice＝幾飯匙（主食，總重 stapleG）、scoops＝幾匙、bowls＝幾碗。 */
   bySlot: {
-    staple: { unit: 'grams' },
+    staple: { unit: 'rice', base: 2 },
     main: { unit: 'scoops', base: 1 },
     side1: { unit: 'scoops', base: 1, bmi: true },
     side2: { unit: 'scoops', base: 1, bmi: true },
@@ -318,6 +320,8 @@ const SERVING = {
   },
   /** 副菜依體位增減幾匙。 */
   bmiStepScoop: 0.5,
+  /** 湯一碗約幾公克（只用來顯示，團膳建議量的湯還是算碗數）。 */
+  bowlG: 150,
 };
 
 /**

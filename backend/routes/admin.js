@@ -92,6 +92,7 @@ router.post('/absences', ...adminOnly, absenceCtl.createAbsences);
 router.delete('/absences/:id', ...adminOnly, absenceCtl.deleteAbsence);
 // 報表（Excel）：團膳建議供應量（一天或一週）、菜色喜好統計
 router.get('/export/supply', ...adminOnly, exportCtl.exportSupply);
+router.get('/export/serving', ...adminOnly, exportCtl.exportServing);   // 打菜志工表
 // 團膳建議供應量要列哪些班（預設全部納入）
 router.get('/supply-scope', ...adminOnly, exportCtl.getSupplyScope);
 router.put('/supply-scope', ...adminOnly, exportCtl.setSupplyScope);

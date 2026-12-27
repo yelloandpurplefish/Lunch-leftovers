@@ -115,11 +115,13 @@ async function enterApp() {
     return;
   }
   if (!currentUser) return;          // 登入已過期：apiRequest 已經處理（logout）
-  // 還在用學校發的密碼：先換密碼，其他 API 後端也會擋
-  if (currentUser.mustChangePassword) {
-    showChangePasswordForm();
-    return;
-  }
+  // 【暫停】首次登入強制改密碼（使用者指定，2026-12-27）。要恢復：拿掉這裡和 loadUserData、apiRequest 的【暫停】註解，
+  // 後端 middleware/auth.js、controllers/authController.js 也要一起恢復。
+  // // 還在用學校發的密碼：先換密碼，其他 API 後端也會擋
+  // if (currentUser.mustChangePassword) {
+  //   showChangePasswordForm();
+  //   return;
+  // }
   showLoggedInState();
   await refreshAll({ quiet: true });
   startLiveRefresh();
@@ -268,7 +270,8 @@ function clearUserContent() {
         'myDonations', 'donateResult', 'donateConfirm',
         'heroBoardList', 'heroMine', 'classBoardList', 'classMine', 'trendToday', 'carbonToday', 'leftoverBars', 'leftoverLine',
         'carbonBars', 'carbonLine', 'cleanBars', 'cleanLine', 'plateCleanYday', 'shopList', 'menuToday', 'intakePanel',
-        'surveyDisplay', 'parentSignInResult', 'techDeviceList', 'techHealth', 'lastRefreshed'];
+        'surveyDisplay', 'parentSignInResult', 'techDeviceList', 'techHealth', 'lastRefreshed',
+        'parentMsgList', 'leaderServingSheet', 'teacherServingSheet'];
     ids.forEach((id) => {
         const el = document.getElementById(id);
         if (el) el.textContent = '';
@@ -291,6 +294,8 @@ function clearUserContent() {
     if (drawer) drawer.classList.add('hidden');
     hideNoticePopup();
     dismissAboutPrompt();
+    const parentMsg = document.getElementById('parentMsgCard');
+    if (parentMsg) parentMsg.classList.add('hidden');
     ['noticePopupList', 'noticePopupCount'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ''; });
     ['trendToday', 'carbonToday'].forEach((id) => { const el = document.getElementById(id); if (el) el.className = 'trend-today'; });
     resetLotteryState();
@@ -535,7 +540,9 @@ async function loadUserData() {
         isLunchLeader: Boolean(data.userData.isLunchLeader),
         studentBinding: data.userData.studentBinding || null,
         account: data.userData.account || null,
-        mustChangePassword: Boolean(data.userData.mustChangePassword)
+        // 【暫停】首次登入強制改密碼：一律當作不用換（原本是 Boolean(data.userData.mustChangePassword)）。
+        // 這個旗標也控制區塊與底部導覽要不要收起來（applyRoleView），所以這裡要是 false。
+        mustChangePassword: false
       };
       localStorage.setItem('user', JSON.stringify(currentUser));
 
@@ -731,7 +738,7 @@ function renderTodayMenu(data) {
         return;
     }
 
-    // 每道菜建議打多少：主食公克、其他幾匙、湯一碗；兩道副菜依體位增減半匙（見 backend/lib/serving.js）
+    // 每道菜建議打多少：主食 2 飯匙、其他幾匙、湯一碗；兩道副菜依體位增減半匙（見 backend/lib/serving.js）
     const serving = (d) => {
         const s = d.serving;
         if (!s) return html`<span class="menu-serving none">—</span>`;
@@ -752,7 +759,7 @@ function servingHint(data) {
     const intake = data.intake || {};
     const dishes = (data.dishes || []).filter((d) => d.serving);
     if (!dishes.length) return '';
-    const rule = html`主食每人 ${plan.stapleG || 180} 公克；主菜、副菜、蔬菜各 1 匙（一匙約 ${plan.scoopG || 150} 公克）；湯 1 碗。`;
+    const rule = html`主食每人 2 飯匙（約 ${plan.stapleG || 130} 公克）；主菜、副菜、蔬菜各 1 匙（一匙約 ${plan.scoopG || 150} 公克）；湯 1 碗（約 ${plan.bowlG || 150} 公克）。`;
     const who = intake.forName ? html` ${intake.forName} 的` : '你的';
     const changed = dishes.filter((d) => d.serving.change);
     if (!intake.category) return html`<p class="field-hint menu-serving-hint">${rule}</p>`;
@@ -876,12 +883,13 @@ async function apiRequest(endpoint, method = 'GET', body = null) {
   if (idToken && (response.status === 401 || (response.status === 403 && data.message === '此帳號已被停用'))) {
     logout(response.status === 401 ? '登入已過期，請重新登入' : data.message);
   }
-  // 還沒換掉學校發的密碼（例如在用的時候被標成要換）：回到設定新密碼
-  if (idToken && currentUser && response.status === 403 && data.code === 'MUST_CHANGE_PASSWORD'
-      && !currentUser.mustChangePassword) {
-    currentUser.mustChangePassword = true;
-    showChangePasswordForm(data.message);
-  }
+  // 【暫停】首次登入強制改密碼：後端暫時不會回 MUST_CHANGE_PASSWORD。
+  // // 還沒換掉學校發的密碼（例如在用的時候被標成要換）：回到設定新密碼
+  // if (idToken && currentUser && response.status === 403 && data.code === 'MUST_CHANGE_PASSWORD'
+  //     && !currentUser.mustChangePassword) {
+  //   currentUser.mustChangePassword = true;
+  //   showChangePasswordForm(data.message);
+  // }
 
   return data;
 }
@@ -2218,7 +2226,7 @@ const RULE_LABELS = {
     'intake.fallbackOverweightBmi': ['查無年齡性別時的過重界線', 'BMI'],
     'parent.signInReward': ['家長每日簽到，孩子得到', 'ESG'],
     'leaderboard.size': ['個人英雄榜顯示前幾名', '人'],
-    'serving.stapleG': ['今日菜單：主食每人幾公克', 'g'],
+    'serving.stapleG': ['今日菜單：主食每人幾公克（2 飯匙）', 'g'],
     'serving.scoopG': ['一匙幾公克（團膳建議量換算總量用）', 'g'],
     'stats.lastTermAvgG': ['全校上學期平均剩餘量（每人，首頁比較的基準）', 'g'],
 };
@@ -3062,10 +3070,92 @@ async function loadRoleData() {
 
     const tasks = [loadHeroBoard(), loadClassBoard(), loadStats()];
     if (role === 'admin') tasks.push(refreshAdminActive(), loadDevices());
-    if (role === 'teacher') tasks.push(loadClassPlates());
-    if (isLeader) tasks.push(loadWeighQueue());
-    if (role === 'student') tasks.push(loadPlateToday(), loadLottery(), loadShopItems(), loadMyRank(), loadCleanYesterday(), loadMyRewards());
+    if (role === 'teacher') tasks.push(loadClassPlates(), loadServingSheet());
+    if (isLeader) tasks.push(loadWeighQueue(), loadServingSheet());
+    if (role === 'student') tasks.push(loadPlateToday(), loadLottery(), loadShopItems(), loadMyRank(), loadCleanYesterday(), loadMyRewards(), loadParentMessages());
     await Promise.all(tasks);
+}
+
+// ============================================================
+// 家長的話（學生首頁）：家長簽到時寫給孩子的話，最近 7 天、最多 3 則
+// ============================================================
+// 只在整頁更新時載入（登入、⟳、隔很久切回來），不放進每 60 秒的更新：全校學生每分鐘都讀一次太多了。
+
+const PARENT_MSG_SHOWN = 3;
+
+async function loadParentMessages() {
+    const card = document.getElementById('parentMsgCard');
+    const list = document.getElementById('parentMsgList');
+    if (!card || !list) return;
+    const hide = () => { card.classList.add('hidden'); list.textContent = ''; };
+    if (!currentUser || currentUser.role !== 'student') { hide(); return; }
+    let d;
+    try {
+        d = await apiRequest('/user/parent-messages', 'GET');
+    } catch (error) { return; }         // 拿不到就維持原樣，下次更新再試
+    const msgs = (d && d.success && Array.isArray(d.messages)) ? d.messages : [];
+    if (!msgs.length) { hide(); return; }
+    const today = d.today || todayKey();
+    const when = (date) => (date === today ? '今天' : `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`);
+    setHtml(list, html`<ul class="parent-msg-list">${html.join(msgs.slice(0, PARENT_MSG_SHOWN).map((m) => html`
+        <li class="${m.date === today ? 'is-today' : ''}">
+            <p class="parent-msg-text">${m.comment}</p>
+            <p class="parent-msg-meta">${when(m.date)}${m.parentName ? `・${m.parentName}` : ''}</p>
+        </li>`))}</ul>`);
+    card.classList.remove('hidden');
+}
+
+// ============================================================
+// 打菜志工表（午餐長專區、導師頁面）：本班今天每道菜每人幾匙、全班共幾匙
+// ============================================================
+// 份量與人數都由後端算（backend/lib/serving.js、lib/attendance.js），跟團膳建議供應量同一套。
+// 後端不回各體位人數與名單：每位同學自己的份量在他首頁的今日菜單。
+
+async function loadServingSheet() {
+    if (!currentUser) return;
+    const teacher = currentUser.role === 'teacher';
+    if (!teacher && !viewTags(currentUser).includes('lunch_leader')) return;
+    const box = document.getElementById(teacher ? 'teacherServingSheet' : 'leaderServingSheet');
+    if (!box) return;
+    let d;
+    try {
+        d = await apiRequest('/menu/serving-sheet', 'GET');
+    } catch (error) {
+        setHtml(box, html`<p class="field-hint">打菜表載入失敗，請稍後按右上角的 ⟳</p>`);
+        return;
+    }
+    if (!d || !d.success) {
+        setHtml(box, html`<p class="field-hint">${(d && d.message) || '打菜表載入失敗'}</p>`);
+        return;
+    }
+    renderServingSheet(box, d);
+}
+
+function renderServingSheet(box, d) {
+    const head = html`<p class="serving-head">${d.classLabel}　·　${d.date}　·　供餐 <strong>${d.servings}</strong> 人${d.absent ? `（班級 ${d.enrolled} 人、缺席 ${d.absent} 人）` : ''}</p>`;
+    if (!d.served) {
+        setHtml(box, html`${head}<p class="menu-empty">🚫 今天不供餐${d.note ? `（${d.note}）` : ''}</p>`);
+        return;
+    }
+    if (d.wholeAbsent || d.servings <= 0) {
+        const why = d.wholeAbsent && d.wholeAbsent.reason ? `（${d.wholeAbsent.reason}）` : '';
+        setHtml(box, html`${head}<p class="menu-empty">今天全班不在學校吃午餐${why}</p>`);
+        return;
+    }
+    // 匙數最大；公克數、依體位增減各自一行（手機上欄位窄，不要擠在同一行被硬切）
+    const per = (x) => html`<strong>${x.perPerson.standard.text}</strong><span class="serving-g">約 ${x.grams} g</span>${x.adjusts
+        ? html`<span class="serving-adj">過輕 ${x.perPerson.underweight.text}</span><span class="serving-adj">過重 ${x.perPerson.overweight.text}</span>` : ''}`;
+    const r = d.rule || {};
+    setHtml(box, html`${head}
+        <div class="table-scroll"><table class="serving-table">
+            <thead><tr><th scope="col">菜色</th><th scope="col">每人建議量</th><th scope="col" class="serving-total">全班合計</th></tr></thead>
+            <tbody>${html.join((d.rows || []).map((x) => html`<tr>
+                <td class="serving-dish"><span class="menu-slot">${x.label}</span><span class="serving-name">${SLOT_ICON[x.slot] || '🍽️'} ${x.name}</span></td>
+                <td class="serving-per">${per(x)}</td>
+                <td class="serving-total">${x.totalText}</td>
+            </tr>`))}</tbody>
+        </table></div>
+        <p class="field-hint">每人：主食 2 飯匙（約 ${r.stapleG || 130} g）；主菜、副菜一、副菜二、青菜各 1 匙（一匙約 ${r.scoopG || 150} g）；湯 1 碗（約 ${r.bowlG || 150} g）。兩道副菜依體位增減半匙，全班合計已經算進去；每位同學自己的份量在他首頁的「今日菜單」，打菜時請同學自己說。</p>`);
 }
 
 // ============================================================

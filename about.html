@@ -31,7 +31,7 @@
         <p class="about-eyebrow">關於我們</p>
         <h2 id="aboutVideoTitle">宣傳影片</h2>
         <div class="about-video-frame">
-            <iframe src="https://www.youtube.com/embed/3jiwUQu6kIQ" title="宣傳影片" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+            <iframe src="https://www.youtube.com/embed/agu2ys_b1FQ" title="宣傳影片" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
         </div>
         <p class="field-hint">第一次進網站時播放的就是這支影片。</p>
     </section>
@@ -46,9 +46,10 @@
         <p>所以我們想讓每個人都看得到自己和全班剩了多少，也讓「把午餐吃完」這件事得到具體的回饋。</p>
     </section>
 
-    <!-- 關注更多議題：剩食和氣候的關係，加上兩支延伸影片。
-         影片拿到網址後，把 .about-slot-empty 那一格換成 iframe（YouTube 用 /embed/ 網址；後端 CSP 只允許 YouTube 嵌入），
-         其他網站的影片沒辦法嵌入，改成連結。 -->
+    <!-- 關注更多議題：剩食和氣候的關係、兩支延伸影片、好站連結。
+         嵌入的影片要用 YouTube 的 /embed/影片代號 網址（watch?v= 的網址放進 iframe 會被 YouTube 擋）；
+         後端 CSP 只允許 YouTube 嵌入，其他網站的影片改成連結。
+         連結網址裡的 & 在 HTML 要寫成 &amp;（例如 watch?v=代號&amp;t=33s）。 -->
     <section class="about-card about-issues" id="why" aria-labelledby="aboutWhyTitle">
         <p class="about-eyebrow">關注更多議題</p>
         <h2 id="aboutWhyTitle">為什麼我們要做這件事？</h2>
@@ -60,14 +61,24 @@
         <h3>延伸觀看</h3>
         <div class="about-issue-videos">
             <figure class="about-issue-video">
-                <div class="about-video-frame about-slot-empty"><span>影片準備中</span></div>
-                <figcaption>影片 1（準備中）</figcaption>
+                <div class="about-video-frame">
+                    <iframe src="https://www.youtube.com/embed/W60SvC6BGU8" title="搶救1/3丟棄糧食！完食我可以!!" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" loading="lazy" allowfullscreen></iframe>
+                </div>
+                <figcaption>搶救1/3丟棄糧食！完食我可以!!<small>大愛新聞</small></figcaption>
             </figure>
             <figure class="about-issue-video">
-                <div class="about-video-frame about-slot-empty"><span>影片準備中</span></div>
-                <figcaption>影片 2（準備中）</figcaption>
+                <div class="about-video-frame">
+                    <iframe src="https://www.youtube.com/embed/oCP9ApYh0TI" title="學校午餐惜食減量!" frameborder="0" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" loading="lazy" allowfullscreen></iframe>
+                </div>
+                <figcaption>學校午餐惜食減量!<small>公視新聞網</small></figcaption>
             </figure>
         </div>
+
+        <h3>好站連結</h3>
+        <ul class="about-links">
+            <li><a href="https://www.youtube.com/watch?v=_iV0CM0A4Us" target="_blank" rel="noopener">浪費食物也會加劇氣候變遷<small>TVBS 新聞（YouTube）</small></a></li>
+            <li><a href="https://www.youtube.com/watch?v=oBk-OyaGYz0&amp;t=33s" target="_blank" rel="noopener">不只是源頭減量！培養學生惜食觀念<small>公視台語台《台灣記事簿》（YouTube，從 0:33 開始）</small></a></li>
+        </ul>
     </section>
 
     <section class="about-card" aria-labelledby="aboutGoalTitle">
@@ -81,12 +92,12 @@
             <li>
                 <span class="about-goal-icon" aria-hidden="true">🪙</span>
                 <h3>惜食有回饋</h3>
-                <p>餐盤吃得越乾淨，拿到的 ESG 幣越多，可以兌換禮物或轉幸運輪盤。</p>
+                <p>餐盤吃得越乾淨，拿到的 ESG 幣越多；累積 40 ESG 幣可以轉幸運輪盤抽獎。</p>
             </li>
             <li>
                 <span class="about-goal-icon" aria-hidden="true">🍱</span>
                 <h3>供餐更剛好</h3>
-                <p>依每班當天的出缺席算出供餐人數，產出給團膳參考的建議供應量。</p>
+                <p>依每班當週的出缺席算出供餐人數，產出給團膳參考的建議供應量。</p>
             </li>
             <li>
                 <span class="about-goal-icon" aria-hidden="true">👨‍👩‍👧</span>
@@ -97,11 +108,11 @@
     </section>
 
     <section class="about-card" aria-labelledby="aboutFlowTitle">
-        <h2 id="aboutFlowTitle">一天怎麼運作</h2>
+        <h2 id="aboutFlowTitle">APP 怎麼運作？</h2>
         <ol class="about-steps">
             <li>
                 <h3>看菜單</h3>
-                <p>首頁有今日菜單，也依每個人的體位算出建議攝取的熱量。</p>
+                <p>首頁有今日菜單，也依每個人的 BMI 算出建議攝取的熱量與建議湯匙數。</p>
             </li>
             <li>
                 <h3>拍餐盤</h3>
@@ -109,7 +120,7 @@
             </li>
             <li>
                 <h3>量全班剩食</h3>
-                <p>午餐長把全班的剩食倒進同一個廚餘桶，用物聯網秤或手動輸入，一天記一次。</p>
+                <p>午餐長把全班的剩食倒進同一個廚餘桶，秤重後手動輸入資料庫。</p>
             </li>
             <li>
                 <h3>看見進步</h3>
@@ -117,29 +128,41 @@
             </li>
             <li>
                 <h3>換獎勵</h3>
-                <p>用 ESG 幣在兌換商城換禮物，或轉惜食幸運輪盤。</p>
+                <p>用 40 ESG 幣轉一次惜食幸運輪盤。</p>
             </li>
         </ol>
     </section>
 
     <section class="about-card" aria-labelledby="aboutRoleTitle">
-        <h2 id="aboutRoleTitle">誰會用到</h2>
+        <h2 id="aboutRoleTitle">角色任務</h2>
         <dl class="about-roles">
-            <div><dt>學生</dt><dd>拍餐盤、看排行，用 ESG 幣兌換或抽獎。</dd></div>
-            <div><dt>午餐長</dt><dd>由班上的學生擔任，每天記錄全班剩食。</dd></div>
+            <div><dt>學生</dt><dd>拍餐盤、看排行，用 ESG 幣抽獎。</dd></div>
+            <div><dt>午餐長</dt><dd>由班上至少 2 位學生擔任：
+                <ul class="about-duties">
+                    <li>每天秤重記錄全班剩食</li>
+                    <li>協助並反映 APP 問題</li>
+                    <li>蒐集家長捐贈的獎勵物資</li>
+                </ul></dd></div>
             <div><dt>導師</dt><dd>看本班同學的餐盤結果。</dd></div>
             <div><dt>家長</dt><dd>每日簽到、看孩子的今日午餐、分享物資。</dd></div>
             <div><dt>管理員</dt><dd>管理名冊與帳號、出缺席、獎勵、公告與報表。</dd></div>
-            <div><dt>技術員</dt><dd>維護物聯網秤等設備。</dd></div>
+            <div><dt>技術員</dt><dd>維護各項設備。</dd></div>
         </dl>
     </section>
 
     <section class="about-card" aria-labelledby="aboutNumTitle">
-        <h2 id="aboutNumTitle">數字怎麼算</h2>
+        <h2 id="aboutNumTitle">數字密碼</h2>
         <dl class="about-formulas">
             <div>
                 <dt>餐盤四級</dt>
-                <dd>光盤（剩 0–3%）、剩一點（4–20%）、剩不少（21–49%）、剩一半以上（50% 以上）。每一級給幾個 ESG 幣由學校設定。</dd>
+                <dd>
+                    <ul class="about-tiers">
+                        <li><span>光盤（剩 0–3%）</span><strong>＋10 ESG 幣</strong></li>
+                        <li><span>剩一點（4–20%）</span><strong>＋5 ESG 幣</strong></li>
+                        <li><span>剩不少（21–49%）</span><strong>＋0 ESG 幣</strong></li>
+                        <li><span>剩一半以上（50% 以上）</span><strong class="about-tier-minus">−5 ESG 幣</strong></li>
+                    </ul>
+                </dd>
             </div>
             <div>
                 <dt>光盤率</dt>
@@ -147,13 +170,34 @@
             </div>
             <div>
                 <dt>碳排量</dt>
-                <dd><span class="about-eq">人均剩食克數 × 2.5 ＝ 二氧化碳當量（g&nbsp;CO₂e）</span>比上學期少剩多少，就少排多少。</dd>
+                <dd><span class="about-eq">人均剩食克數 × 2.5 ＝ 二氧化碳當量（g&nbsp;CO₂e）</span>以上學期平均為基準，計算少排多少二氧化碳當量。</dd>
             </div>
             <div>
                 <dt>供餐人數</dt>
-                <dd><span class="about-eq">班級人數 − 當天請假缺席的人數</span>團膳建議量就是用這個人數算的。</dd>
+                <dd><span class="about-eq">班級人數 − 當週請假缺席的人數</span>每一天分開扣，再用這個人數產出團膳建議供應量表和打菜志工表。</dd>
             </div>
         </dl>
+    </section>
+
+    <section class="about-card" aria-labelledby="aboutCertTitle">
+        <h2 id="aboutCertTitle">午餐 ESG 證書頒發</h2>
+        <ul class="about-goals about-certs">
+            <li>
+                <span class="about-goal-icon" aria-hidden="true">📜</span>
+                <h3>午餐長服務證書</h3>
+                <p>頒給擔任午餐長的同學。</p>
+            </li>
+            <li>
+                <span class="about-goal-icon" aria-hidden="true">🏅</span>
+                <h3>個人英雄榜</h3>
+                <p>各班級前三名學生、班際比賽前五名學生。</p>
+            </li>
+            <li>
+                <span class="about-goal-icon" aria-hidden="true">🏆</span>
+                <h3>班際排行榜</h3>
+                <p>班級競賽前兩名班級。</p>
+            </li>
+        </ul>
     </section>
 
     <footer class="about-foot">

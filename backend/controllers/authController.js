@@ -16,6 +16,7 @@
  *    middleware/auth.js 擋下，直到換好為止。
  *  · 孩子還在用學校發的密碼時不能拿來綁家長：那組密碼不是秘密。
  *  · 這個功能上線前就建好、從來沒登入過的帳號（沒有 lastLoginAt），第一次登入時一樣要換。
+ *  【暫停】2026-12-27 起上面兩條（強制換密碼、綁定檢查）註解掉了，搜尋「【暫停】」可以找到每一處。
  *  沒有忘記密碼：忘記了找管理員重設，重設後下次登入再換一次。
  *  除此之外也不開放自己改密碼，change-password 只給待更換的帳號用。
  *
@@ -171,7 +172,9 @@ const register = async (req, res) => {
       markCredentialFailure(res);
       return bad(res, 401, '孩子的學號或密碼不正確');
     }
-    if (needsNewPassword(student)) return bad(res, 409, CHILD_DEFAULT_PASSWORD);
+    // 【暫停】首次登入強制改密碼期間，孩子沒有地方換密碼，學校發的密碼也能拿來綁定（使用者指定，2026-12-27）。
+    // 風險：學生的預設密碼跟帳號一樣，知道座號的人就能冒充家長註冊。恢復強制改密碼時，這一行要一起恢復。
+    // if (needsNewPassword(student)) return bad(res, 409, CHILD_DEFAULT_PASSWORD);
 
     const userId = db.collection(COL.users).doc().id;
     const userData = {
@@ -246,7 +249,8 @@ const login = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: mustChange ? '登入成功，請先設定新密碼' : '登入成功',
+      // 【暫停】首次登入強制改密碼：原本 mustChange 時是「登入成功，請先設定新密碼」
+      message: '登入成功',
       token: authToken.sign(user.id, user.tokenVersion),
       userData: buildUserResponse({ ...user, userId: user.id, mustChangePassword: mustChange }),
     });
@@ -292,9 +296,10 @@ const verifyStudent = async (req, res) => {
       markCredentialFailure(res);
       return res.status(401).json({ success: false, verified: false, message: '孩子的學號或密碼不正確' });
     }
-    if (needsNewPassword(student)) {
-      return res.status(409).json({ success: false, verified: false, message: CHILD_DEFAULT_PASSWORD });
-    }
+    // 【暫停】同 register：學校發的密碼也能綁定。恢復強制改密碼時一起恢復。
+    // if (needsNewPassword(student)) {
+    //   return res.status(409).json({ success: false, verified: false, message: CHILD_DEFAULT_PASSWORD });
+    // }
     if (student.parentUserId) {
       return res.status(200).json({
         success: true, verified: false, alreadyBound: true,

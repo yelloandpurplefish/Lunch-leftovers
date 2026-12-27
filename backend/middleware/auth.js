@@ -10,6 +10,7 @@
  *  5. 統一用 `requireRole()` 描述權限，路由一眼看得出誰能打。
  *  6. 還在用學校發的密碼（第一次登入、被重設過）的帳號，只能打 PASSWORD_SETUP_ROUTES
  *     這幾支：先換密碼，才能用其他功能（403，code: MUST_CHANGE_PASSWORD）。
+ *     【暫停】目前這一條註解掉了（見 authenticate 裡的說明）。
  */
 const { db } = require('../config/firebase');
 const { COL, ROLES } = require('../config/schema');
@@ -54,9 +55,11 @@ async function authenticate(req, res, next) {
       securityEvent('revoked_token', req, { uid: decoded.uid });
       return fail(res, 401, '登入已失效（密碼變更或已登出），請重新登入');
     }
-    if (needsNewPassword(u) && !PASSWORD_SETUP_ROUTES.has(routeKey(req))) {
-      return res.status(403).json({ success: false, code: 'MUST_CHANGE_PASSWORD', message: '請先設定新密碼，才能使用其他功能' });
-    }
+    // 【暫停】首次登入強制改密碼（使用者指定，2026-12-27）：還在用學校發的密碼也能用全部功能。
+    // 要恢復就把下面三行的註解拿掉；前端 app.js、authController.js 搜尋「【暫停】」一起恢復。
+    // if (needsNewPassword(u) && !PASSWORD_SETUP_ROUTES.has(routeKey(req))) {
+    //   return res.status(403).json({ success: false, code: 'MUST_CHANGE_PASSWORD', message: '請先設定新密碼，才能使用其他功能' });
+    // }
 
     req.user = {
       uid: snap.id,

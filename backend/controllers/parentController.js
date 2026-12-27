@@ -6,6 +6,10 @@
  *  · 獎勵記在**綁定的學生帳上**（家長自己沒有幣系統），給幾個在管理員面板調整（parent.signInReward，預設 1）
  *
  * 孩子「今天吃得怎麼樣」以孩子拍的餐盤結果為準（見 plateController）。
+ *
+ * 家長簽到時寫的話，孩子看得到（使用者指定，2026-12-27）：學生首頁的「家長的話」，
+ * GET /api/user/parent-messages。只給 visibleToChild 為 true 的紀錄：這個功能上線前寫的話，
+ * 家長寫的時候不知道孩子會看到，所以不給。
  */
 const { db, admin } = require('../config/firebase');
 const { COL, ids, ROLES } = require('../config/schema');
@@ -102,6 +106,7 @@ const parentSignIn = async (req, res) => {
         schoolId: student.schoolId || null,
         comment,
         commentAt: serverTime(),
+        visibleToChild: true,          // 這句話會出現在孩子的首頁（見檔頭）
         coinAwarded: reward > 0,
         rewardToStudent: reward,
         signedInAt: serverTime(),
@@ -205,4 +210,31 @@ const getChildStatus = async (req, res) => {
   }
 };
 
-module.exports = { parentSignIn, getChildStatus, loadBoundStudent };
+/** 孩子首頁看得到最近幾天的家長的話。 */
+const MESSAGE_DAYS = 7;
+
+/**
+ * GET /api/user/parent-messages — 學生：家長最近 7 天簽到時寫給我的話（新的在前）。
+ * 其他身分回空的清單（管理員也會通過 requireRole，但他沒有家長）。
+ */
+const getMessagesForChild = async (req, res) => {
+  try {
+    if (req.user.role !== ROLES.STUDENT) return res.status(200).json({ success: true, days: MESSAGE_DAYS, messages: [] });
+    const since = daysAgo(MESSAGE_DAYS - 1);
+    // 跟家長的 child-status 同一個索引（studentId + date desc）
+    const snap = await db.collection(COL.parentSignIns)
+      .where('studentId', '==', req.user.uid)
+      .orderBy('date', 'desc')
+      .limit(MESSAGE_DAYS * 2)
+      .get();
+    const messages = snap.docs.map((d) => d.data())
+      .filter((x) => x.visibleToChild === true && x.date >= since && x.comment)
+      .map((x) => ({ date: x.date, parentName: x.parentName || '', comment: x.comment }));
+    return res.status(200).json({ success: true, days: MESSAGE_DAYS, today: today(), messages });
+  } catch (error) {
+    console.error('取得家長的話失敗:', error);
+    return bad(res, 500, '取得家長的話失敗');
+  }
+};
+
+module.exports = { parentSignIn, getChildStatus, getMessagesForChild, loadBoundStudent };

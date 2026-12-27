@@ -878,8 +878,10 @@ function passwordStatus(p) {
     if (!p.set) return '⚠️ 這個帳號沒有密碼，登不進來。學生可以在試算表填密碼後同步，或直接在這裡設定。';
     const by = { sheet: '試算表名冊同步', admin: '管理員', console: '伺服器上的建立管理員指令', self: '本人' }[p.by] || '建立帳號時';
     return `密碼由${by}設定${p.at ? '（' + new Date(p.at).toLocaleString('zh-TW') + '）' : ''}。`
-        + (p.mustChange ? '還沒換掉學校給的密碼：下次登入要先設定新密碼。' : '')
-        + '重設（忘記密碼時）後，這個帳號在所有裝置上的登入都會登出，下次登入要再設定新密碼。'
+        // 【暫停】首次登入強制改密碼：原本是「還沒換掉學校給的密碼：下次登入要先設定新密碼。」
+        // 與「…都會登出，下次登入要再設定新密碼。」
+        + (p.mustChange ? '還在用學校給的密碼。' : '')
+        + '重設（忘記密碼時）後，這個帳號在所有裝置上的登入都會登出。'
         + (p.by === 'sheet' || p.by === 'self' ? '試算表上的密碼格沒改的話，下次同步不會蓋掉現在的密碼。' : '');
 }
 
@@ -1437,6 +1439,8 @@ function initExportDates() {
     const t = todayStr();
     const sup = $id('exportSupplyDate');
     if (sup && !sup.value) sup.value = t;
+    const srv = $id('exportServingDate');
+    if (srv && !srv.value) srv.value = t;
     const until = $id('exportPrefUntil');
     if (until && !until.value) until.value = t;
     const since = $id('exportPrefSince');
@@ -1483,6 +1487,15 @@ function exportSupply() {
     const end = (() => { const t = new Date(`${date}T00:00:00`); t.setDate(t.getDate() + 6); return t.toLocaleDateString('sv'); })();
     return downloadExport(`/admin/export/supply?date=${encodeURIComponent(date)}&range=${week ? 'week' : 'day'}`, 'exportSupplyResult',
         week ? `團膳建議供應量_${date}至${end}.xlsx` : `團膳建議供應量_${date}.xlsx`);
+}
+
+/** 打菜志工表：給各班打菜志工的每人份量（匙數），班級範圍與人數同團膳建議供應量。 */
+function exportServing() {
+    const date = ($id('exportServingDate') || {}).value || todayStr();
+    const week = (document.querySelector('input[name="exportServingRange"]:checked') || {}).value === 'week';
+    const end = (() => { const t = new Date(`${date}T00:00:00`); t.setDate(t.getDate() + 6); return t.toLocaleDateString('sv'); })();
+    return downloadExport(`/admin/export/serving?date=${encodeURIComponent(date)}&range=${week ? 'week' : 'day'}`, 'exportServingResult',
+        week ? `打菜志工表_${date}至${end}.xlsx` : `打菜志工表_${date}.xlsx`);
 }
 
 // 團膳建議供應量要列哪些班：勾選的班納入（預設全部），存在每個班級上
@@ -1723,6 +1736,7 @@ Object.assign(ACTION_HANDLERS, {
     stockDonation: (el) => stockDonation(el),
     declineDonation: (el) => declineDonation(el),
     exportSupply: () => exportSupply(),
+    exportServing: () => exportServing(),
     supplyScopeCount: () => supplyScopeCount(),
     supplyScopeAll: (el) => supplyScopeAll(el),
     saveSupplyScope: (el) => saveSupplyScope(el),
