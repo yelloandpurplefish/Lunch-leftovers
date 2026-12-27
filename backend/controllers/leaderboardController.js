@@ -2,7 +2,7 @@
  * 個人 ESG 幣排行榜（英雄榜）。
  *
  *  GET /api/leaderboard?period=week|month|term&within=school|class&limit=
- *  GET /api/leaderboard/classes?period=week|month|term   班際排行（全校）
+ *  GET /api/leaderboard/classes?period=week|month|term   班際排行（全校，比人均）
  *  GET /api/leaderboard/me?period=week                  首頁：我的班排、校排、這段期間家長簽到給的幣
  *
  * 沒有給 limit 時顯示幾名由管理員面板決定（leaderboard.size，預設 20）。
@@ -14,7 +14,8 @@
  * population 是範圍內在籍學生總數（首頁「我的排名 名次/總人數」的分母），
  * total 是這段期間有拿到幣、真的上榜的人數。
  *
- * 班際排行：全班同學這段期間獲得的 ESG 加總，跟個人榜同一個算法；學生算在他**現在**的班。
+ * 班際排行：比**人均**——全班同學這段期間獲得的 ESG 加總 ÷ 全班在籍學生數（取到小數一位），
+ * 人多的班不會因為人多就贏。加總跟個人榜同一個算法；學生算在他**現在**的班。
  *
  * 用 coin_transactions 依日期區間查（索引 ownerType, coin, date），
  * 不把 users 全表撈回 Node 端排序。
@@ -155,17 +156,29 @@ const getLeaderboard = async (req, res) => {
   }
 };
 
-/** GET /api/leaderboard/classes?period= — 班際排行：全班同學獲得的 ESG 加總，範圍全校。 */
+/**
+ * GET /api/leaderboard/classes?period= — 班際排行，範圍全校。
+ * 比人均 ESG＝全班獲得的 ESG 加總 ÷ 全班在籍學生數（停用的帳號不算），取到小數一位；
+ * 名次也用取過的人均排，畫面上一樣的數字就是同一名。班上沒有在籍學生的人均是 0。
+ */
 const getClassBoard = async (req, res) => {
   try {
     const period = PERIOD_DAYS[req.query.period] ? req.query.period : 'week';
     const since = daysAgo(PERIOD_DAYS[period] - 1);
     const schoolId = req.user.schoolId || null;
 
-    const [{ agg, users }, classSnap] = await Promise.all([
+    // 在籍人數跟光盤率統計同一種讀法（statsController）：只讀 classId 與 isActive 兩欄
+    const [{ agg, users }, classSnap, studentSnap] = await Promise.all([
       earnersSince(since),
       db.collection(COL.classes).get(),
+      db.collection(COL.users).where('role', 'in', COIN_HOLDER_ROLES).select('classId', 'isActive').get(),
     ]);
+    const members = new Map();
+    studentSnap.docs.forEach((d) => {
+      const u = d.data();
+      if (u.isActive === false || !u.classId) return;
+      members.set(u.classId, (members.get(u.classId) || 0) + 1);
+    });
     const classes = classSnap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
       .filter((c) => !schoolId || (c.schoolId || null) === schoolId);
@@ -179,15 +192,21 @@ const getClassBoard = async (req, res) => {
     });
 
     const rows = classes
-      .map((c) => ({
-        classId: c.id,
-        classLabel: classLabel(c.grade, c.name) || c.id,
-        ESG: Math.round(totals.get(c.id)),
-        mine: Boolean(req.user.classId) && c.id === req.user.classId,
-      }))
-      .sort((a, b) => b.ESG - a.ESG || a.classLabel.localeCompare(b.classLabel, 'zh-Hant', { numeric: true }));
+      .map((c) => {
+        const ESG = Math.round(totals.get(c.id));
+        const students = members.get(c.id) || 0;
+        return {
+          classId: c.id,
+          classLabel: classLabel(c.grade, c.name) || c.id,
+          perCapita: students > 0 ? Math.round((ESG / students) * 10) / 10 : 0,
+          ESG,
+          students,
+          mine: Boolean(req.user.classId) && c.id === req.user.classId,
+        };
+      })
+      .sort((a, b) => b.perCapita - a.perCapita || a.classLabel.localeCompare(b.classLabel, 'zh-Hant', { numeric: true }));
     // 同分同名次（1、2、2、4）：沒拿到幣的班一起排在最後，不該分出先後
-    rows.forEach((r, i) => { r.rank = i > 0 && r.ESG === rows[i - 1].ESG ? rows[i - 1].rank : i + 1; });
+    rows.forEach((r, i) => { r.rank = i > 0 && r.perCapita === rows[i - 1].perCapita ? rows[i - 1].rank : i + 1; });
 
     return res.status(200).json({
       success: true,

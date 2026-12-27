@@ -323,9 +323,7 @@
 
     <h2>🏫 班際排行榜</h2>
 
-    <p class="field-hint">
-        全班同學這段期間獲得的 ESG 幣加總，範圍是全校（花掉不會掉名次）。
-    </p>
+    <p class="field-hint">比的是人均：全班同學這段期間獲得的 ESG 幣加總 ÷ 全班人數，人多的班不會因為人多就贏。範圍是全校，花掉不會掉名次。</p>
 
     <div class="hero-controls">
         <label>期間
@@ -345,11 +343,12 @@
             <tr>
                 <th>名次</th>
                 <th>班級</th>
-                <th class="num">ESG幣</th>
+                <th class="num">人均 ESG</th>
+                <th class="num">全班合計</th>
             </tr>
         </thead>
         <tbody id="classBoardList">
-            <tr><td colspan="3">載入中...</td></tr>
+            <tr><td colspan="4">載入中...</td></tr>
         </tbody>
     </table>
     </div>
@@ -1086,8 +1085,7 @@
                 <input type="number" id="donateQty" min="1" max="1000" step="1" value="1">
                 <label for="donateDelivery">怎麼交給學校<span class="required">必填</span></label>
                 <select id="donateDelivery">
-                    <option value="child">請孩子帶到學校交給導師</option>
-                    <option value="office">家長送到學務處</option>
+                    <option value="leader">交給孩子班上的午餐長</option>
                     <option value="other">其他（寫在說明裡）</option>
                 </select>
                 <label for="donateDesc">說明</label>
@@ -1125,6 +1123,21 @@
             <div id="myReports" class="my-reports"></div>
         </section>
     </aside>
+</div>
+
+<!-- 每天要做的事做完了：跳一次提示，帶去「關於我們」（見 app.js maybePromptAbout） -->
+<div id="aboutPrompt" class="about-prompt hidden" role="dialog" aria-modal="true" aria-labelledby="aboutPromptTitle">
+    <div class="about-prompt-backdrop" data-action="dismissAboutPrompt"></div>
+    <div class="about-prompt-card">
+        <p class="about-prompt-emoji" aria-hidden="true">🎉</p>
+        <h3 id="aboutPromptTitle">今天的任務完成了！</h3>
+        <p id="aboutPromptDone" class="about-prompt-done"></p>
+        <p>謝謝你一起減少剩食。想更了解我們為什麼要做這件事嗎？</p>
+        <div class="about-prompt-actions">
+            <a class="about-prompt-go" href="about.html" id="aboutPromptGo">去看看「關於我們」</a>
+            <button type="button" class="about-prompt-later" data-action="dismissAboutPrompt" id="aboutPromptLater">下次再說</button>
+        </div>
+    </div>
 </div>
 
 <!-- 還沒看過的公告：進網站時全螢幕跳出來，按「我知道了」才算看過（見 app.js maybeShowNoticePopup） -->

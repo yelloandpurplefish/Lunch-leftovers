@@ -290,6 +290,7 @@ function clearUserContent() {
     const drawer = document.getElementById('noticeDrawer');
     if (drawer) drawer.classList.add('hidden');
     hideNoticePopup();
+    dismissAboutPrompt();
     ['noticePopupList', 'noticePopupCount'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ''; });
     ['trendToday', 'carbonToday'].forEach((id) => { const el = document.getElementById(id); if (el) el.className = 'trend-today'; });
     resetLotteryState();
@@ -1109,6 +1110,82 @@ function hideNoticePopup() {
     if (back && typeof back.focus === 'function' && document.contains(back)) back.focus();
 }
 
+// ── 每天要做的事做完了：跳一次提示，帶去「關於我們」 ─────────────────
+//
+// 各身分每天要做的事：
+//   學生     拍餐盤
+//   午餐長   拍餐盤＋記錄全班剩食（兩件都做完才跳，哪一件後做都一樣）
+//   家長     每日簽到
+// 老師、管理員、技術員沒有每天一定要做的事，不跳。
+// 只在「剛做完」的那一刻檢查（拍完、記完、簽完），一天最多跳一次：記在這台裝置、分帳號記，
+// 按「去看看」或「下次再說」都算今天跳過了。
+
+const ABOUT_PROMPT_DELAY_MS = 1500;     // 先讓人看到結果（回饋框、記錄完成的提示）再跳
+const aboutPromptKey = (uid) => `lunchAboutPrompt:${uid}`;
+let aboutPromptReturnFocus = null;
+const aboutPromptOpen = () => { const p = document.getElementById('aboutPrompt'); return Boolean(p && !p.classList.contains('hidden')); };
+
+/** 今天該做的都做完了的話，回傳要顯示的那一句；還沒做完（或這個身分沒有每日任務）回 null。 */
+function dailyTasksDoneText(reason) {
+    if (!currentUser) return null;
+    if (currentUser.role === 'parent') return reason === 'signin' ? '今天的簽到完成了。' : null;
+    if (currentUser.role !== 'student' || !plateState.scanned) return null;
+    if (!viewTags(currentUser).includes('lunch_leader')) return '今天的餐盤拍好了。';
+    if (!weighState || !weighState.recorded) return null;
+    return '今天的餐盤拍好了，全班剩食也記好了。';
+}
+
+/** 拍完餐盤、記完全班剩食、家長簽到完成時呼叫。reason：plate | weigh | signin */
+function maybePromptAbout(reason) {
+    const done = dailyTasksDoneText(reason);
+    if (!done) return;
+    const uid = currentUser.uid;
+    const today = todayKey();
+    try {
+        if (localStorage.getItem(aboutPromptKey(uid)) === today) return;
+    } catch (error) { /* 讀不到就照跳：最多同一天多跳一次 */ }
+    setTimeout(() => {
+        // 等的這一下登出、換了人，或公告還蓋著，就不跳
+        if (!currentUser || currentUser.uid !== uid || noticePopupOpen() || aboutPromptOpen()) return;
+        try { localStorage.setItem(aboutPromptKey(uid), today); } catch (error) { /* 記不住就記不住 */ }
+        openAboutPrompt(done);
+    }, ABOUT_PROMPT_DELAY_MS);
+}
+
+function openAboutPrompt(doneText) {
+    const box = document.getElementById('aboutPrompt');
+    if (!box) return;
+    const done = document.getElementById('aboutPromptDone');
+    if (done) done.textContent = doneText;
+    aboutPromptReturnFocus = document.activeElement;
+    box.classList.remove('hidden');
+    document.body.classList.add('about-prompt-open');
+    const go = document.getElementById('aboutPromptGo');
+    if (go) go.focus();
+}
+
+function dismissAboutPrompt() {
+    const box = document.getElementById('aboutPrompt');
+    if (box) box.classList.add('hidden');
+    document.body.classList.remove('about-prompt-open');
+    const back = aboutPromptReturnFocus;
+    aboutPromptReturnFocus = null;
+    if (back && typeof back.focus === 'function' && document.contains(back)) back.focus();
+}
+
+// 開著的時候：Esc 等於「下次再說」；Tab 只在兩個按鈕之間切換
+document.addEventListener('keydown', (e) => {
+    if (!aboutPromptOpen()) return;
+    if (e.key === 'Escape') { e.preventDefault(); dismissAboutPrompt(); return; }
+    if (e.key !== 'Tab') return;
+    const stops = [document.getElementById('aboutPromptGo'), document.getElementById('aboutPromptLater')].filter(Boolean);
+    if (!stops.length) return;
+    e.preventDefault();
+    const i = stops.indexOf(document.activeElement);
+    const next = e.shiftKey ? (i <= 0 ? stops.length - 1 : i - 1) : (i + 1) % stops.length;
+    stops[next].focus();
+});
+
 // 開著的時候：Esc 等於「我知道了」；Tab 只在公告列表與按鈕之間切換，不會跑到被蓋住的畫面
 document.addEventListener('keydown', (e) => {
     if (!noticePopupOpen()) return;
@@ -1204,28 +1281,31 @@ async function loadClassBoard() {
     try {
         const data = await apiRequest(`/leaderboard/classes?period=${period}`, 'GET');
         if (!data.success) {
-            setHtml(tbody, html`<tr><td colspan="3">載入失敗</td></tr>`);
+            setHtml(tbody, html`<tr><td colspan="4">載入失敗</td></tr>`);
             return;
         }
         if (!data.rows.length) {
-            setHtml(tbody, html`<tr><td colspan="3">還沒有任何班級</td></tr>`);
+            setHtml(tbody, html`<tr><td colspan="4">還沒有任何班級</td></tr>`);
             if (mineBox) mineBox.textContent = '';
             return;
         }
-        const medal = (r) => (r.ESG <= 0 ? r.rank : r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : r.rank);
+        // 比人均（後端已取到小數一位、依人均排好名次）；合計與人數放旁邊，看得出人均怎麼來的
+        const medal = (r) => (r.perCapita <= 0 ? r.rank : r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : r.rank);
+        const avg = (n) => (Number(n) || 0).toFixed(1);
         setHtml(tbody, html.join(data.rows.map((r) => html`
             <tr class="${r.mine ? 'my-rank-row' : ''}">
                 <td>${medal(r)}</td>
                 <td>${r.classLabel}${r.mine ? html`<small>　本班</small>` : ''}</td>
-                <td class="num">${r.ESG}</td>
+                <td class="num"><strong>${avg(r.perCapita)}</strong></td>
+                <td class="num">${r.ESG}<small class="class-size">／${r.students} 人</small></td>
             </tr>
         `)));
         if (mineBox) {
-            setHtml(mineBox, data.mine ? html`<p>本班目前第 <strong>${data.mine.rank}</strong> 名／共 ${data.total} 班　·　全班這段期間獲得 ESG ${data.mine.ESG}</p>` : '');
+            setHtml(mineBox, data.mine ? html`<p>本班目前第 <strong>${data.mine.rank}</strong> 名／共 ${data.total} 班　·　人均 ESG ${avg(data.mine.perCapita)}（全班 ${data.mine.students} 人共獲得 ${data.mine.ESG}）</p>` : '');
             mineBox.classList.toggle('hidden', !data.mine);
         }
     } catch (error) {
-        setHtml(tbody, html`<tr><td colspan="3">載入失敗</td></tr>`);
+        setHtml(tbody, html`<tr><td colspan="4">載入失敗</td></tr>`);
     }
 }
 
@@ -1824,6 +1904,7 @@ async function submitWeigh(body, el) {
             if (weighState) weighState.remeasure = false;
         }
         await loadWeighQueue();
+        if (data.success) maybePromptAbout('weigh');
     } catch (error) {
         toast('記錄失敗：' + (error.message || '請稍後再試'));
     } finally {
@@ -2470,6 +2551,7 @@ async function parentSignIn() {
             box.readOnly = true;
         }
         await loadChildStatus();
+        if (data.success) maybePromptAbout('signin');
     } catch (error) {
         if (result) {
             result.className = 'verify-result error';
@@ -3199,6 +3281,7 @@ function capturePlate(el) {
             renderPlate(data.scan, { served: true, model: data.model });
             await loadUserData();
             await Promise.all([loadPlateToday(), loadMyRank()]);
+            maybePromptAbout('plate');
         } catch (error) {
             toast('辨識失敗：' + (error.message || '請稍後再試'));
             await loadPlateToday();
@@ -3261,8 +3344,7 @@ function classLeftoverLine(rows) {
 // 下面的清單看得到進度。學校確認收到之前可以撤回。
 
 const DELIVERY_TEXT = {
-    child: '請孩子帶到學校交給導師',
-    office: '家長送到學務處',
+    leader: '交給孩子班上的午餐長',
     other: '其他（寫在說明裡）',
 };
 const DONATION_CHIP = { pending: 'pending', received: 'fulfilled', stocked: 'fulfilled', declined: 'cancelled', withdrawn: 'cancelled' };
@@ -3280,7 +3362,7 @@ function readDonationForm() {
     const d = {
         itemName: val('donateItem'),
         quantity: Number(val('donateQty')),
-        delivery: val('donateDelivery') || 'child',
+        delivery: val('donateDelivery') || 'leader',
         description: val('donateDesc'),
     };
     if (!d.itemName) return { error: '請填寫物資名稱' };
@@ -4003,6 +4085,7 @@ const ACTION_HANDLERS = {
     openNotices: () => openNotices(),
     closeNotices: () => closeNotices(),
     dismissNoticePopup: () => dismissNoticePopup(),
+    dismissAboutPrompt: () => dismissAboutPrompt(),
     submitReport: () => submitReport(),
     saveLotteryState: () => saveLotteryState(),
     // 個人英雄榜、班際排行

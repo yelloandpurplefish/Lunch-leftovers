@@ -3766,6 +3766,8 @@ html{
 .class-table{ min-width:0; }
 .class-table th, .class-table td{ text-align:left; }
 .class-table th.num, .class-table td.num{ text-align:right; font-variant-numeric:tabular-nums; }
+/* 班際排行比人均：合計欄後面的「／28 人」淡一點 */
+.class-table .class-size{ margin-left:2px; color:var(--muted); font-size:12px; white-space:nowrap; }
 
 /* 底部導覽：標出目前看到的區塊 */
 .bottom-nav button.active{
@@ -4358,3 +4360,74 @@ body.about-page{ padding-bottom:env(safe-area-inset-bottom, 0px); }
     text-decoration:none;
 }
 .about-back:hover{ background:var(--brand); }
+
+/* 關於我們：關注更多議題（兩支延伸影片，桌機兩欄、手機一欄） */
+.about-card .about-source{ margin-top:6px; font-size:13px; }
+.about-source a{ color:var(--brand); }
+.about-issue-videos{
+    display:grid;
+    grid-template-columns:repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap:14px;
+    margin-top:4px;
+}
+.about-issue-video{ min-width:0; margin:0; }
+.about-issue-video figcaption{ font-size:14px; color:var(--muted); }
+/* 影片還沒給網址：同樣 16:9 的虛線框，不是黑底 */
+.about-video-frame.about-slot-empty{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    border:2px dashed var(--line);
+    background:var(--soft);
+    color:var(--muted);
+    font-size:15px;
+}
+
+/* ── 每天要做的事做完了：帶去「關於我們」的提示 ─────────────────────
+   比公告面板（.drawer 1200）高、比進網站的公告（.notice-popup 1250）低 */
+.about-prompt{
+    position:fixed;
+    inset:0;
+    z-index:1240;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+}
+.about-prompt-backdrop{ position:absolute; inset:0; background:rgba(20,30,25,.45); }
+.about-prompt-card{
+    position:relative;
+    width:min(100%, 420px);
+    padding:24px 22px 20px;
+    border-radius:var(--radius);
+    background:#fff;
+    box-shadow:0 12px 40px rgba(0,0,0,.2);
+    color:var(--ink);
+    text-align:center;
+}
+.about-prompt-card .about-prompt-emoji{ margin:0; font-size:40px; line-height:1.1; }
+.about-prompt-card h3{ margin:6px 0 4px; font-size:21px; color:var(--brand); }
+.about-prompt-card p{ margin:4px 0; font-size:15px; line-height:1.7; }
+.about-prompt-done{ font-weight:bold; }
+.about-prompt-actions{ display:flex; flex-direction:column; gap:8px; margin-top:16px; }
+.about-prompt-go{
+    display:block;
+    padding:13px 16px;
+    border-radius:var(--radius-sm);
+    background:var(--brand-2);
+    color:#fff;
+    font-size:17px;
+    font-weight:bold;
+    text-decoration:none;
+}
+.about-prompt-go:hover{ background:var(--brand); }
+.about-prompt-actions .about-prompt-later{
+    margin:0;
+    padding:10px 16px;
+    border-radius:var(--radius-sm);
+    background:none;
+    color:var(--muted);
+    font-size:15px;
+}
+.about-prompt-actions .about-prompt-later:hover{ background:var(--soft); color:var(--ink); transform:none; }
+body.about-prompt-open{ overflow:hidden; }

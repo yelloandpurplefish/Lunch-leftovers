@@ -50,10 +50,16 @@ const STATUS_LABEL = {
   declined: '學校婉拒',
   withdrawn: '已撤回',
 };
+/** 現在登記時能選的交付方式：交給孩子班上的午餐長，或其他（寫在說明裡）。 */
 const DELIVERY = {
+  leader: '交給孩子班上的午餐長',
+  other: '其他（寫在說明裡）',
+};
+/** 顯示用：以前登記的紀錄還留著舊的選項，照樣顯示原本的文字（新登記不能再選）。 */
+const DELIVERY_LABEL = {
+  ...DELIVERY,
   child: '請孩子帶到學校交給導師',
   office: '家長送到學務處',
-  other: '其他（寫在說明裡）',
 };
 const OPEN = ['pending', 'received'];
 
@@ -66,7 +72,7 @@ function present(id, d, { forAdmin = false } = {}) {
     quantity: Number(d.quantity || 0),
     description: d.description || '',
     delivery: d.delivery,
-    deliveryLabel: DELIVERY[d.delivery] || d.delivery,
+    deliveryLabel: DELIVERY_LABEL[d.delivery] || d.delivery,
     status: d.status,
     statusLabel: STATUS_LABEL[d.status] || d.status,
     createdAt: toIso(d.createdAt),
