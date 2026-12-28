@@ -120,8 +120,12 @@ backend/
 
 - `GET /api/user/profile` - 自己的資料（唯讀）
 - `GET /api/user/parent-messages` - 學生：家長最近 7 天簽到時寫給我的話（首頁「家長的話」）
-- `GET /api/menu/serving-sheet` - 打菜志工表：本班今天每道菜每人幾匙、全班合計（本班午餐長、導師；管理員用 `classId` 指定）
-- `GET /api/admin/export/serving?date=&range=day|week` - 打菜志工表 Excel（管理員）
+- `GET /api/menu/serving-sheet` - 打菜志工表：本班今天每位同學每道菜打多少、各體位人數、全班合計（本班午餐長、導師；管理員用 `classId` 指定）
+- `GET /api/admin/export/serving?date=&range=day|week` - 打菜志工表 Excel（管理員；逐人列出，一週時一天一張工作表）
+- `GET /api/task/survey-today` - 學生：今天的菜色問卷交了沒（每日任務完成提示用）
+- `GET /api/admin/records/purge-preview?from=&to=&kinds=` - 依日期清除紀錄的預覽（各幾筆會刪、幾筆保留）
+- `DELETE /api/admin/records` - 依日期清除紀錄：body `{ from, to, kinds: [...], password }`，
+  kinds 是 `rewards`、`plates`、`weighing`、`readings`、`surveys`、`signins`；ESG 幣不動（見 `lib/purge.js`）
 
 ## 🔐 認證方式
 

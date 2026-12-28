@@ -108,7 +108,7 @@ function resetAdminState() {
     document.querySelectorAll('.admin-pane').forEach((p) => p.classList.toggle('hidden', p.id !== 'adminPane-overview'));
     ['adminOverview', 'classPickerList', 'userResults', 'consistencyResult', 'balanceResult', 'userDrawerBody',
         'adminRewardList', 'adminNoticeList', 'adminReportList', 'noticePublishResult',
-        'absDayList', 'absUpcomingList', 'absResult']
+        'absDayList', 'absUpcomingList', 'absResult', 'purgeResult']
         .forEach((id) => { const el = $id(id); if (el) el.textContent = ''; });
     const detail = $id('classDetail');
     if (detail) setHtml(detail, html`<p class="empty-state">從班級清單選一個班</p>`);
@@ -147,6 +147,8 @@ async function adminTab(el) {
     if (tab === 'notices') await loadAdminNotices();
     if (tab === 'reports') await loadAdminReports();
     if (tab === 'health') {
+        const t = new Date().toLocaleDateString('sv');
+        ['purgeFrom', 'purgeTo'].forEach((id) => { const el = $id(id); if (el && !el.value) el.value = t; });
         await ensureClassList();
         const sel = $id('balanceClass');
         if (sel && !sel.options.length) {
@@ -912,7 +914,7 @@ async function deleteDrawerUser() {
 // 刪除會連同所有相關資料一起刪（見 backend/lib/deletion.js），救不回來。
 // 只是不想讓人登入，請用「停用帳號」，資料會留著。
 
-let pendingDelete = null;      // { kind: 'user' | 'class', url }
+let pendingDelete = null;      // { kind: 'user' | 'class' | 'records', url, body? }
 
 const recordItems = (rows, prefix = '') => html.join(rows.map((r) =>
     html`<li>${prefix}${prefix && /^[A-Za-z]/.test(r.label) ? ' ' : ''}${r.label} ${r.count} 筆</li>`));
@@ -988,13 +990,16 @@ async function confirmDelete() {
     result.className = 'verify-result';
     result.textContent = '刪除中…（資料多的時候要一點時間，請不要關掉頁面）';
     try {
-        const d = await apiRequest(job.url, 'DELETE', { password: input.value });
+        const d = await apiRequest(job.url, 'DELETE', { ...(job.body || {}), password: input.value });
         input.value = '';
         if (!d.success) { say(d.message || '刪除失敗'); input.focus(); return; }
         if (pendingDelete === job) closeDeleteDialog();
         notify(d.message);
         adminState.teachers = null;
-        if (job.kind === 'user') {
+        if (job.kind === 'records') {
+            const out = $id('purgeResult');
+            if (out) { out.className = 'verify-result ok'; out.textContent = '✅ ' + d.message; }
+        } else if (job.kind === 'user') {
             closeUserDrawer();
             if (adminState.tab === 'classes' && adminState.classId) await loadClassDetail();
             if (adminState.tab === 'users') await loadUserPage();
@@ -1008,6 +1013,51 @@ async function confirmDelete() {
     } finally {
         btn.disabled = false;
     }
+}
+
+// ── 依日期清除紀錄（資料檢查分頁）：一樣先列出會刪幾筆，再輸入自己的密碼 ─────────
+// 規則見 backend/lib/purge.js：還沒發放的獎品保留；ESG 幣的餘額與總帳不動。
+
+function purgePreviewBody(p) {
+    const kept = (x) => (x.kept ? html`（${x.kept} 筆還沒發放，保留）` : '');
+    return html`
+        <p class="delete-warn">這個動作無法復原。${p.from} 到 ${p.to}（${p.days} 天）的這些紀錄會永久刪除：</p>
+        <ul class="delete-list">
+            ${html.join(p.kinds.map((k) => html`<li><strong>${k.label}</strong> ${k.total} 筆${k.parts.length > 1
+                ? html`：${html.join(k.parts.map((x) => html`${x.label} ${x.count} 筆${kept(x)}`), '、')}`
+                : kept(k.parts[0] || {})}</li>`))}
+        </ul>
+        <p class="field-hint">ESG 幣的餘額與總帳不動，已經發的幣不會收回。</p>
+        ${p.redo.length ? html`<p class="field-hint"><strong>範圍包含今天。</strong>${html.join(p.redo, '；')}。</p>` : ''}`;
+}
+
+async function purgePreview() {
+    const from = $id('purgeFrom').value;
+    const to = $id('purgeTo').value;
+    const kinds = Array.from(document.querySelectorAll('input[name="purgeKind"]:checked'), (x) => x.value);
+    const out = $id('purgeResult');
+    const say = (msg, ok = false) => { out.className = `verify-result ${ok ? 'ok' : 'error'}`; out.textContent = msg; };
+    if (!from || !to) return say('⚠️ 請選開始與結束日期');
+    if (from > to) return say('⚠️ 開始日期不能晚於結束日期');
+    if (!kinds.length) return say('⚠️ 請至少勾一種要清除的紀錄');
+    out.className = 'verify-result';
+    out.textContent = '計算中…';
+    const q = new URLSearchParams({ from, to, kinds: kinds.join(',') });
+    const p = await adminCall('GET', `/admin/records/purge-preview?${q}`, null, { quiet: true });
+    if (!p) { out.textContent = ''; return undefined; }
+    if (!p.total) return say(`${from} 到 ${to} 沒有可以清除的紀錄${p.kept ? `（${p.kept} 筆還沒發放的獎品紀錄會保留）` : ''}`, true);
+    out.textContent = '';
+    pendingDelete = { kind: 'records', url: '/admin/records', body: { from, to, kinds } };
+    $id('deleteDialogTitle').textContent = `清除 ${from} 到 ${to} 的紀錄（共 ${p.total} 筆）`;
+    setHtml($id('deleteDialogBody'), purgePreviewBody(p));
+    const input = $id('deletePassword');
+    input.value = '';
+    $id('deleteResult').className = 'verify-result hidden';
+    $id('deleteResult').textContent = '';
+    $id('deleteConfirmBtn').disabled = false;
+    $id('deleteDialog').classList.remove('hidden');
+    input.focus();
+    return undefined;
 }
 
 async function adjustUserCoins() {
@@ -1766,6 +1816,7 @@ Object.assign(ACTION_HANDLERS, {
     saveClassEdit: () => saveClassEdit(),
     deleteClass: () => deleteClass(),
     closeDeleteDialog: () => closeDeleteDialog(),
+    purgePreview: () => purgePreview(),
     confirmDelete: () => confirmDelete(),
     setClassTeacher: () => setClassTeacher(),
     clearClassTeacher: () => clearClassTeacher(),

@@ -24,6 +24,7 @@ const poolCtl = require('../controllers/lotteryPoolController');
 const donationCtl = require('../controllers/donationController');
 const exportCtl = require('../controllers/exportController');
 const absenceCtl = require('../controllers/absenceController');
+const purgeCtl = require('../controllers/purgeController');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { ROLES } = require('../config/schema');
 const { createReauthLimiter } = require('../lib/rateLimit');
@@ -54,6 +55,10 @@ router.get('/users/:userId', ...adminOnly, roster.getUserDetail);
 router.patch('/users/:userId', ...adminOnly, roster.updateUser);
 router.get('/users/:userId/deletion-preview', ...adminOnly, roster.userDeletionPreview);
 router.delete('/users/:userId', ...adminOnly, reauth, roster.deleteUser);
+
+// 依日期區間清除紀錄（收獎、餐盤、稱重、秤的讀數、問卷、家長簽到）：先預覽，再帶自己的密碼送出
+router.get('/records/purge-preview', ...adminOnly, purgeCtl.purgePreview);
+router.delete('/records', ...adminOnly, reauth, purgeCtl.purgeRecords);
 router.post('/users/:userId/coins', ...adminOnly, roster.adjustCoins);
 router.put('/users/:userId/plates/:date', ...adminOnly, roster.setPlate);
 router.delete('/users/:userId/plates/:date', ...adminOnly, roster.clearPlate);

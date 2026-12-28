@@ -136,4 +136,27 @@ const submitSurvey = async (req, res) => {
   }
 };
 
-module.exports = { submitSurvey };
+/**
+ * GET /api/task/survey-today（學生）
+ * 今天的問卷交了沒：學生每天的任務是「今日菜色問卷」（使用者指定，2026-12-28），
+ * 前端用它決定做完每日任務時要不要跳「去看看關於我們」的提示（午餐長要問卷＋全班剩食兩件都做完）。
+ * 以 metadata.date（台灣日期）判斷，不用 completedAt 回推。
+ */
+const getSurveyToday = async (req, res) => {
+  try {
+    const date = today();
+    const snapshot = await db.collection('task_records')
+      .where('userId', '==', req.user.uid)
+      .get();
+    const done = snapshot.docs.some((doc) => {
+      const r = doc.data();
+      return r.taskType === 'survey' && r.metadata && r.metadata.date === date;
+    });
+    res.status(200).json({ success: true, date, done });
+  } catch (error) {
+    console.error('查詢今天的問卷失敗:', error);
+    res.status(500).json({ success: false, message: '查詢今天的問卷失敗' });
+  }
+};
+
+module.exports = { submitSurvey, getSurveyToday };

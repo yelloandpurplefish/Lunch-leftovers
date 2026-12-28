@@ -796,4 +796,5 @@ module.exports = {
   clearBinding,
   CREATABLE_ROLES,
   LEVEL_PCT,
+  confirmAdminPassword,   // 依日期清除紀錄也要再輸入密碼（controllers/purgeController.js）
 };

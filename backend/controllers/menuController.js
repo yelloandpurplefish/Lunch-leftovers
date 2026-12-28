@@ -12,8 +12,8 @@ const { db } = require('../config/firebase');
 const { COL, MENU_SLOTS, SLOT_LABEL, ROLES } = require('../config/schema');
 const { today, isYmd } = require('../lib/dates');
 const { getSettings } = require('../lib/settings');
-const { intakeAdvice } = require('../lib/bmi');
-const { servingPlan, bodyGroups, servingSheet } = require('../lib/serving');
+const { intakeAdvice, UNDERWEIGHT, NORMAL, OVERWEIGHT } = require('../lib/bmi');
+const { servingPlan, studentServing, NO_DATA } = require('../lib/serving');
 const { getDayMenu } = require('../lib/dailyMenu');
 const { boundStudentOf, classLabel } = require('../lib/roster');
 const { absencesOn, headcounts } = require('../lib/attendance');
@@ -108,12 +108,12 @@ async function adviceFor(req) {
 
 /**
  * GET /api/menu/serving-sheet?date=YYYY-MM-DD（預設今天）
- * 打菜志工表：本班今天每道菜每人打幾匙（標準、過輕、過重）、全班合計幾匙。
+ * 打菜志工表：本班今天每位同學每道菜打多少（飯匙、匙、碗），加上全班合計與各體位人數。
  * 本班午餐長、導師看自己的班；管理員用 classId 指定（middleware/auth.js 的 requireRecorder）。
  *
- * 人數跟團膳建議供應量同一套（lib/attendance.js），份量同今日菜單（lib/serving.js）。
- * 不回各體位人數，也不回學生名單：午餐長是學生，看份量就能推出誰過輕、誰過重。
- * 每位同學自己的份量在他首頁的今日菜單。
+ * 人數跟團膳建議供應量同一套（lib/attendance.js），份量同今日菜單（lib/serving.js 的 studentServing）。
+ * 使用者指定要逐人列出（2026-12-28）：這張表有座號、姓名與每人份量，副菜的多寡看得出誰過輕、誰過重，
+ * 所以只給本班的午餐長、導師、管理員（requireRecorder），不給一般學生。不回 BMI、身高體重本身。
  */
 const getServingSheet = async (req, res) => {
   try {
@@ -124,7 +124,7 @@ const getServingSheet = async (req, res) => {
       getSettings(),
       db.collection(COL.classes).doc(classId).get(),
       db.collection(COL.users).where('classId', '==', classId)
-        .select('role', 'isActive', 'bmi', 'heightCm', 'weightKg', 'age', 'gender').get(),
+        .select('role', 'isActive', 'seatNo', 'displayName', 'bmi', 'heightCm', 'weightKg', 'age', 'gender').get(),
       absencesOn(date),
     ]);
     if (!classSnap.exists) return bad(res, 404, '查無此班級');
@@ -147,12 +147,26 @@ const getServingSheet = async (req, res) => {
       rule: { scoopG: plan.scoopG, stapleG: plan.stapleG, bowlG: plan.bowlG },
     };
     if (!menu.served || !menu.dishes.length) {
-      return res.status(200).json({ ...base, served: false, note: menu.note || '', rows: [] });
+      return res.status(200).json({ ...base, served: false, note: menu.note || '', dishes: [], students: [] });
     }
     const dishes = menu.dishes.filter((d) => MENU_SLOTS.includes(d.slot));
-    const rows = servingSheet(dishes, bodyGroups(students, head, settings), opts)
-      .map((x) => ({ ...x, label: SLOT_LABEL[x.slot] || x.slot }));
-    return res.status(200).json({ ...base, served: true, note: menu.note || '', rows });
+    const sheet = studentServing(dishes, students, head, settings, opts);
+    const g = sheet.groups;
+    return res.status(200).json({
+      ...base,
+      served: true,
+      note: menu.note || '',
+      // 有來吃的人各體位幾人（加起來等於供餐人數；沒有帳號、沒有身高體重的算「無體位資料」）
+      counts: { standard: g[NORMAL], underweight: g[UNDERWEIGHT], overweight: g[OVERWEIGHT], noData: g[NO_DATA] },
+      dishes: sheet.dishes.map((d) => ({
+        ...d,
+        label: SLOT_LABEL[d.slot] || d.slot,
+        standard: sheet.standard[d.slot],
+        total: sheet.totals[d.slot],
+      })),
+      students: sheet.rows,
+      extra: sheet.extra,
+    });
   } catch (error) {
     console.error('取得打菜志工表失敗:', error);
     return bad(res, 500, '取得打菜志工表失敗');

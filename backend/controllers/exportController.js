@@ -13,14 +13,17 @@
  *       檔名帶日期：團膳建議供應量_2026-12-21.xlsx；一週是 團膳建議供應量_2026-12-21至2026-12-27.xlsx
  *
  *   GET /api/admin/export/serving?date=YYYY-MM-DD&range=day|week
- *       打菜志工表：給各班打菜志工看的每人份量，重點是匙數。每班每道菜一列：
- *       每人建議量（標準、過輕、過重）與全班合計（飯匙、匙、碗）。班級範圍、人數、份量跟團膳建議供應量同一套。
- *       不寫各體位人數（這張表會發到班上）。檔名：打菜志工表_2026-12-21.xlsx
+ *       打菜志工表：每班每位同學每道菜打多少（飯匙、匙、碗），重點是匙數（使用者指定逐人列出，2026-12-28）。
+ *       每班一段：表頭寫供餐人數與有來吃的人各體位幾人（標準、過輕、過重、無體位資料），
+ *       一位同學一列（請假的寫「請假」），沒有帳號的人照標準份量一列，最後是全班合計。
+ *       班級範圍、人數、份量跟團膳建議供應量同一套；跟午餐長、導師頁面的「今日打菜表」是同一張表。
+ *       range=week 時一天一張工作表。檔名：打菜志工表_2026-12-21.xlsx
  *
  *   GET /api/admin/export/preferences?since=&until=
  *       學生的菜色喜好統計（每日菜色問卷）與菜色建議。建議的判斷規則寫在檔案的「說明」工作表。
  *
- * 只有班級彙總與菜色彙總，沒有學生姓名、學號；缺席只寫人數與原因，不寫是誰。
+ * 團膳建議供應量與菜色喜好只有班級彙總與菜色彙總，沒有學生姓名、學號；缺席只寫人數與原因，不寫是誰。
+ * 打菜志工表例外：有座號、姓名與每人份量（只有管理員能匯出）；個人的請假原因不寫。
  */
 const { db } = require('../config/firebase');
 const { COL, ROLES, MENU_SLOTS, SLOT_LABEL, STATS } = require('../config/schema');
@@ -28,7 +31,7 @@ const { today, isYmd, addDays, rangeYmd, ymd } = require('../lib/dates');
 const { getSettings } = require('../lib/settings');
 const { getDayMenu } = require('../lib/dailyMenu');
 const { UNDERWEIGHT, NORMAL, OVERWEIGHT } = require('../lib/bmi');
-const { amountFor, amountText, bodyGroups, servingSheet, NO_DATA } = require('../lib/serving');
+const { amountFor, amountText, bodyGroups, studentServing, NO_DATA } = require('../lib/serving');
 const { classLabel } = require('../lib/roster');
 const { schoolClasses, inSupplyScope, absencesOn, headcounts, absenceNote } = require('../lib/attendance');
 const { buildXlsx, sendXlsx } = require('../lib/xlsx');
@@ -146,10 +149,11 @@ function daySupply({ date, menu, settings, classes, students, absences }) {
     return {
       classId: c.id, label: labelOf(c), grade: c.grade || '',
       enrolled: h.enrolled, absent: h.absent, servings: h.servings, note: absenceNote(h), groups, amounts,
+      head: h, members: byClass.get(c.id),   // 打菜志工表逐人列出時用
     };
   }).filter((r) => r.enrolled > 0).sort(byLabel);
 
-  return { date, served: true, note: menu.note || '', dishes, classRows, opts, isBowls };
+  return { date, served: true, note: menu.note || '', dishes, classRows, opts, isBowls, settings };
 }
 
 const qtyOf = (day, slot, r) => {
@@ -389,7 +393,7 @@ async function loadSupplyDays(req) {
     getSettings(),
     schoolClasses(req.user.schoolId || null),
     db.collection(COL.users).where('role', '==', ROLES.STUDENT)
-      .select('classId', 'isActive', 'bmi', 'heightCm', 'weightKg', 'age', 'gender').get(),
+      .select('classId', 'isActive', 'seatNo', 'displayName', 'bmi', 'heightCm', 'weightKg', 'age', 'gender').get(),
     Promise.all(dates.map((d) => getDayMenu(d))),
     Promise.all(dates.map((d) => absencesOn(d))),
   ]);
@@ -427,43 +431,65 @@ const exportSupply = async (req, res) => {
 
 // ── 打菜志工表 ────────────────────────────────────────────────────
 
+/** 欄位固定照六個菜單欄位；某天沒有那道菜就空著。 */
+const SERVING_COLS = [
+  { header: '班級', width: 9 }, { header: '座號', width: 6 }, { header: '姓名', width: 12 },
+  ...MENU_SLOTS.map((slot) => {
+    const a = amountFor(slot, null, {});
+    return { header: `${SLOT_LABEL[slot]}（${a.unit === 'rice' ? '飯匙' : a.unit === 'bowls' ? '碗' : '匙'}）`, width: 11 };
+  }),
+  { header: '備註', width: 26 },
+];
+
+/** 各體位人數的一句話，表頭、頁面共用的寫法。 */
+const groupText = (g) => `標準 ${g[NORMAL]} 人、過輕 ${g[UNDERWEIGHT]} 人、過重 ${g[OVERWEIGHT]} 人、${UNKNOWN} ${g[UNKNOWN]} 人`;
+
 /**
- * 一天的打菜志工表：每班每道菜一列，班與班之間空一列。班級欄每一列都寫，篩選時不會掉。
- * 整班缺席（或今天沒有人吃）的班一列，寫原因。
+ * 一天的打菜志工表：每班一段，班與班之間空一列。班級欄每一列都寫，篩選時不會掉。
+ *   表頭列（粗體）：班級、供餐人數、各體位人數
+ *   菜名列（粗體）：今天每個欄位是什麼菜
+ *   每位同學一列：座號、姓名、每道菜的份量（數字，單位在欄名），備註寫多打／少打／請假
+ *   沒有帳號的人一列（班級人數比帳號多時）、全班合計一列（粗體）
+ * 整班缺席（或今天沒有人吃）的班只有表頭列，寫原因。
  */
-function servingRowsOf(day, prefix = []) {
+function servingRowsOf(day) {
   const rows = [];
   day.classRows.forEach((r, i) => {
     if (i > 0) rows.push([]);
+    const head = `供餐 ${r.servings} 人（班級 ${r.enrolled} 人、缺席 ${r.absent} 人）`;
     if (r.servings <= 0) {
-      rows.push([...prefix, r.label, 0, r.note || '今天沒有人吃午餐']);
+      rows.push({ values: [r.label, '', head, ...MENU_SLOTS.map(() => null), r.note || '今天沒有人吃午餐'], bold: true });
       return;
     }
-    servingSheet(day.dishes, r.groups, day.opts).forEach((x) => {
-      rows.push([...prefix, r.label, r.servings, `${SLOT_LABEL[x.slot]}　${x.name}`,
-        x.perPerson.standard.text, x.perPerson.underweight.text, x.perPerson.overweight.text,
-        x.total, x.unitWord, x.grams]);
+    const sheet = studentServing(day.dishes, r.members, r.head, day.settings, day.opts);
+    const bySlot = new Map(sheet.dishes.map((d) => [d.slot, d]));
+    rows.push({ values: [r.label, '', head, ...MENU_SLOTS.map(() => null), groupText(sheet.groups)], bold: true });
+    rows.push({ values: [r.label, '', '今日菜色', ...MENU_SLOTS.map((s) => (bySlot.get(s) || {}).name || ''), ''], bold: true });
+    const cells = (fn) => MENU_SLOTS.map((s) => (bySlot.has(s) ? fn(s) : null));
+    sheet.rows.forEach((u) => {
+      rows.push([r.label, u.seatNo, u.name, ...cells((s) => (u.absent ? null : u.amounts[s])), u.note]);
     });
+    if (sheet.extra > 0) {
+      rows.push([r.label, '', `沒有帳號 ${sheet.extra} 人`, ...cells((s) => sheet.standard[s] * sheet.extra),
+        `班級人數比帳號多，每人照標準份量（${sheet.extra} 人合計）`]);
+    }
+    rows.push({ values: [r.label, '', '全班合計', ...cells((s) => sheet.totals[s]), ''], bold: true });
   });
   return rows;
 }
 
-const SERVING_COLS = [
-  { header: '班級', width: 10 }, { header: '供餐人數', width: 9 }, { header: '菜色', width: 24 },
-  { header: '每人（標準）', width: 12 }, { header: '過輕', width: 10 }, { header: '過重', width: 10 },
-  { header: '全班合計', width: 10 }, { header: '單位', width: 7 }, { header: '標準每人約幾公克', width: 15 },
-];
-
 function servingRuleLines(opts, excluded) {
   return [
-    ['給班上打菜志工看的每人份量，重點是匙數：每班每道菜一列，班與班之間空一列。'],
-    [`每人份量：主食 2 飯匙（共約 ${opts.stapleG || 130} 公克）；主菜、副菜一、副菜二、青菜各 1 匙（一匙約 ${opts.scoopG || 150} 公克）；湯 1 碗（約 150 公克）。`],
-    ['兩道副菜依體位增減半匙：過輕多半匙、過重少半匙；其他菜每個人都一樣。每位同學自己的份量在他首頁的「今日菜單」，打菜時請同學自己說。'],
-    ['全班合計＝每人份量 × 有來吃的人數，兩道副菜已經照全班的體位加減。供餐人數＝班級人數 − 缺席（管理員面板「出缺席」）。'],
+    ['給班上打菜志工看的總表：每班每位同學每道菜打多少，重點是匙數。數字的單位寫在欄名（飯匙、匙、碗）。'],
+    [`標準份量：主食 2 飯匙（共約 ${opts.stapleG || 130} 公克）；主菜、副菜一、副菜二、蔬菜各 1 匙（一匙約 ${opts.scoopG || 150} 公克）；湯 1 碗（約 150 公克）。`],
+    ['兩道副菜依體位增減半匙：過輕多半匙、過重少半匙，備註欄會寫；其他菜每個人都一樣。沒有身高體重資料的同學照標準份量。'],
+    [`每班第一列寫供餐人數與有來吃的人各體位幾人（標準、過輕、過重、${UNKNOWN}）；請假的同學寫「請假」，不打菜。`],
+    ['班級人數比帳號多時，多出來的人照標準份量另外一列。全班合計＝有來吃的同學＋沒有帳號的人。'],
+    ['供餐人數＝班級人數 − 缺席（管理員面板「出缺席」）。匯出之後才登記或取消的缺席不會反映在這份檔案，請重新匯出。'],
     [excluded.length
       ? `只列納入範圍的班（跟團膳建議供應量一樣）。這次沒有納入：${excluded.join('、')}。`
       : '納入範圍：全部的班（跟團膳建議供應量一樣，管理員面板「報表」可以設定）。'],
-    ['這張表會發到班上，所以不寫各體位的人數，也沒有學生名字。'],
+    ['這張表有學生姓名與份量（看得出誰過輕、過重），請只發給該班的打菜志工與導師；個人的請假原因不寫。'],
   ];
 }
 
@@ -474,33 +500,21 @@ const exportServing = async (req, res) => {
     const { start, end, week, days, excluded } = r;
     const opts = days[0].opts;
     const label = (d) => `${d.date}（${weekday(d.date)}）`;
-    let main;
-    if (!week) {
-      const day = days[0];
-      main = {
-        name: '打菜志工表',
-        columns: SERVING_COLS,
-        rows: [...servingRowsOf(day), [], [`菜單日期 ${label(day)}`]],
-      };
-    } else {
-      const rows = [];
-      days.forEach((d, i) => {
-        if (i > 0) rows.push([]);
-        if (!d.served) { rows.push([d.date, weekday(d.date), d.note || '不供餐']); return; }
-        rows.push(...servingRowsOf(d, [d.date, weekday(d.date)]).map((x) => (x.length ? x : [])));
-      });
-      main = {
-        name: '打菜志工表（一週）',
-        columns: [{ header: '日期', width: 11 }, { header: '星期', width: 5 }, ...SERVING_COLS],
-        rows,
-      };
-    }
-    const sheets = [main, {
+    const served = days.filter((d) => d.served && d.classRows.length);
+    // 一天一張工作表（一週時每張的名字是日期）
+    const main = served.map((d) => ({
+      name: week ? `${d.date.slice(5)}（${weekday(d.date)}）` : '打菜志工表',
+      columns: SERVING_COLS,
+      rows: [...servingRowsOf(d), [], [`菜單日期 ${label(d)}`]],
+    }));
+    const skipped = days.filter((d) => !d.served).map((d) => `${label(d)}${d.note ? `：${d.note}` : ''}`);
+    const sheets = [...main, {
       name: '說明',
       columns: [{ header: '打菜志工表怎麼看', width: 100, wrap: true }],
       freeze: false,
       rows: [
-        [week ? `期間：${label(days[0])} 到 ${label(days[days.length - 1])}，共 ${days.length} 天。` : `菜單日期：${label(days[0])}`],
+        [week ? `期間：${label(days[0])} 到 ${label(days[days.length - 1])}，共 ${days.length} 天，一天一張工作表。` : `菜單日期：${label(days[0])}`],
+        ...(skipped.length ? [[`不供餐（沒有工作表）：${skipped.join('；')}`]] : []),
         ...servingRuleLines(opts, excluded),
       ],
     }];

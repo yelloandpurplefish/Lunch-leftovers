@@ -4462,19 +4462,52 @@ body.about-prompt-open{ overflow:hidden; }
 .teacher-serving h3{ margin:0 0 6px; color:var(--brand); }
 .serving-head{ margin:0 0 6px; color:var(--muted); font-size:14px; }
 .serving-head strong{ color:var(--ink); font-size:17px; }
-/* 三欄：菜色（欄位名稱在上、菜名在下）、每人（匙數最大，公克與體位增減各一行）、全班合計（靠右） */
-.serving-table{ min-width:300px; }
+/* 有來吃的同學各體位幾人：四個小方塊 */
+.serving-counts{ display:flex; flex-wrap:wrap; gap:8px; margin:0 0 4px; padding:0; list-style:none; }
+.serving-counts li{
+    display:flex; align-items:baseline; gap:4px;
+    padding:6px 12px; border-radius:999px;
+    background:var(--soft); border:1px solid var(--line); font-size:14px; color:var(--muted);
+}
+.serving-counts li span{ color:var(--ink); }
+.serving-counts li strong{ font-size:18px; color:var(--brand); }
+.serving-counts li.is-under{ background:#e3f0fd; border-color:#bbdefb; }
+.serving-counts li.is-under strong{ color:#1565c0; }
+.serving-counts li.is-over{ background:#fff4e5; border-color:#ffe0b2; }
+.serving-counts li.is-over strong{ color:#b45309; }
+.serving-counts li.is-none strong{ color:var(--muted); }
+
+/* 逐人表：第一欄（座號＋姓名）固定在左邊，菜色欄可以左右滑；數字大、置中 */
+.serving-table{ min-width:calc(130px + 6 * 70px); border-collapse:separate; border-spacing:0; }
 .serving-table th,
-.serving-table td{ text-align:left; }
-.serving-table th{ padding:9px 10px; font-size:14px; }
-.serving-table td{ padding:10px; border-bottom:1px solid var(--line); vertical-align:top; }
-.serving-table .serving-dish .menu-slot{ display:inline-block; margin-bottom:3px; }
-.serving-table .serving-name{ display:block; overflow-wrap:anywhere; }
-.serving-table .serving-per strong{ display:block; font-size:19px; line-height:1.3; color:var(--brand); white-space:nowrap; }
-.serving-table .serving-g{ display:block; font-size:12px; color:var(--muted); white-space:nowrap; }
-.serving-table .serving-adj{ display:block; font-size:13px; color:#8d6e00; white-space:nowrap; }
-.serving-table .serving-total{ text-align:right; font-size:19px; font-weight:bold; white-space:nowrap; }
-.serving-table th.serving-total{ font-size:14px; font-weight:bold; }
+.serving-table td{ padding:7px 6px; border-bottom:1px solid var(--line); }
+.serving-table thead th{ vertical-align:bottom; font-size:13px; line-height:1.3; }
+.serving-table thead th.num{ text-align:center; min-width:66px; }
+.serving-table .serving-slot{ display:block; font-weight:bold; color:var(--brand); }
+.serving-table .serving-dishname{ display:block; font-weight:normal; color:var(--ink); overflow-wrap:anywhere; }
+.serving-table .serving-unit{ display:block; font-weight:normal; font-size:12px; color:var(--muted); }
+.serving-table td.num{ text-align:center; font-size:18px; font-weight:bold; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.serving-table td.num .serving-unit{ display:inline; margin-left:2px; }
+.serving-table .serving-who{
+    position:sticky; left:0; z-index:1;
+    min-width:120px; white-space:nowrap; text-align:left; font-weight:normal; color:var(--ink);
+    background:#fff; border-right:1px solid var(--line);
+}
+.serving-table thead .serving-who{ background:var(--soft); color:var(--muted); font-weight:bold; }
+.serving-seat{ display:inline-block; min-width:2.2em; color:var(--muted); font-variant-numeric:tabular-nums; }
+.serving-table td.serving-more{ color:#1565c0; background:#e3f0fd; }
+.serving-table td.serving-less{ color:#b45309; background:#fff4e5; }
+.serving-table td span[aria-hidden]{ font-size:11px; margin-left:1px; vertical-align:super; }
+.serving-table tr.is-absent .serving-who,
+.serving-table tr.is-absent td{ color:#9aa5a0; background:#fafafa; }
+/* 請假：靠左寫，手機上不必滑到中間才看得到 */
+.serving-table td.serving-off{ text-align:left; padding-left:14px; letter-spacing:.3em; }
+.serving-table tr.is-extra .serving-who{ font-style:italic; color:var(--muted); }
+.serving-table tfoot th,
+.serving-table tfoot td{ border-top:2px solid var(--brand); border-bottom:none; background:#f1f8f2; }
+.serving-table tfoot .serving-who{ background:#f1f8f2; font-weight:bold; }
+.serving-legend .serving-more{ color:#1565c0; font-weight:bold; }
+.serving-legend .serving-less{ color:#b45309; font-weight:bold; }
 
 /* 關於我們：午餐長的任務、餐盤四級的 ESG 幣 */
 .about-roles .about-duties{ margin:2px 0 0; padding-left:1.3em; list-style:disc; }
@@ -4496,3 +4529,40 @@ body.about-prompt-open{ overflow:hidden; }
 .about-tiers .about-tier-minus{ color:#c62828; }
 /* 證書三項：桌機一排三個，手機一欄 */
 .about-goals.about-certs{ grid-template-columns:repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+
+/* ===== 按鈕的按壓回饋（2026-12-28 統一） =====
+   以前每種按鈕 hover 都放大 1.02～1.05，transition 是 .3s 的「全部屬性」：
+   · 手機沒有滑鼠，點一下之後 hover 會黏住，按鈕停在放大的樣子，要點別的地方才縮回去；
+   · .3s 的 all 連寬高、內距都慢慢變，按下去像在抖；
+   · 用 transform 置中的按鈕（輪盤中間的「轉！」、公告的 ×）hover 或停用時 transform 被換掉，整顆跳開。
+   改成：hover 只變顏色；按下去（:active）縮一點點、放開立刻回來；置中的按鈕保留自己的位移。 */
+button, .auth-btn, .start-btn, .logout-btn, .lottery-btn, .spin-btn, .auth-tab, .close-btn{
+    transition:background-color .15s ease, color .15s ease, border-color .15s ease,
+        box-shadow .15s ease, opacity .15s ease, transform .08s ease;
+    -webkit-tap-highlight-color:transparent;   /* Android 點下去的灰色方塊；按壓回饋改用下面的縮放 */
+    touch-action:manipulation;                 /* 不等雙擊縮放，點了馬上反應 */
+}
+button:hover, .auth-btn:hover, .start-btn:hover, .logout-btn:hover, .lottery-btn:hover, .spin-btn:hover{ transform:none; }
+button:active:not(:disabled){ transform:scale(.97); }
+
+/* 用 transform 置中的兩顆：每個狀態都把位移寫回去 */
+.spin-center,
+.spin-center:hover,
+.spin-center:disabled{ transform:translate(-50%, -50%); }
+.spin-center:active:not(:disabled){ transform:translate(-50%, -50%) scale(.94); }
+.ann-close,
+.ann-close:hover,
+.ann-close:disabled{ transform:translateY(-50%); }
+.ann-close:active:not(:disabled){ transform:translateY(-50%) scale(.9); }
+
+@media (prefers-reduced-motion:reduce){
+    button:active:not(:disabled){ transform:none; }
+    .spin-center:active:not(:disabled){ transform:translate(-50%, -50%); }
+    .ann-close:active:not(:disabled){ transform:translateY(-50%); }
+}
+
+/* 依日期清除紀錄：勾選框一行一個，說明小字接在後面（手機上換到下一行） */
+.purge-kinds{ margin:10px 0 0; padding:10px 14px; border:1px solid var(--line); border-radius:var(--radius-sm); }
+.purge-kinds legend{ padding:0 6px; font-weight:bold; color:var(--ink); }
+.purge-kinds label{ display:block; padding:5px 0; cursor:pointer; }
+.purge-kinds label small{ margin-left:4px; color:var(--muted); }

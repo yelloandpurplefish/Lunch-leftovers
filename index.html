@@ -537,7 +537,7 @@
 
 </div>
 
-<!-- 打菜志工表：本班今天每道菜每人幾匙、全班共幾匙（app.js 的 loadServingSheet） -->
+<!-- 打菜志工表：本班今天每位同學每道菜打多少、各體位人數、全班合計（app.js 的 loadServingSheet） -->
 <div class="reward serving-sheet" id="leaderServingBox">
     <h2>🥄 今日打菜表</h2>
     <div id="leaderServingSheet">載入中...</div>
@@ -877,6 +877,30 @@
                 </div>
                 <div id="balanceResult"></div>
             </section>
+            <!-- 依日期清除紀錄：先看預覽，再輸入自己的密碼（backend/lib/purge.js） -->
+            <section class="admin-section">
+                <h3>🧹 清除紀錄（依日期）</h3>
+                <p class="field-hint">選一段日期、勾要清的紀錄，先看會刪幾筆，再輸入你自己的密碼才會真的刪。刪掉的救不回來。<strong>ESG 幣的餘額與總帳不動</strong>（已經發的幣不收回）；帳號、班級、菜單、出缺席、公告都不動。</p>
+                <div class="form-row">
+                    <label for="purgeFrom">從</label>
+                    <input type="date" id="purgeFrom">
+                    <label for="purgeTo">到</label>
+                    <input type="date" id="purgeTo">
+                </div>
+                <fieldset class="purge-kinds">
+                    <legend>要清除的紀錄</legend>
+                    <label><input type="checkbox" name="purgeKind" value="rewards"> 收獎紀錄 <small>抽獎、兌換的紀錄；還沒發放的獎品保留</small></label>
+                    <label><input type="checkbox" name="purgeKind" value="plates"> 拍照餐盤紀錄 <small>學生拍餐盤的辨識結果</small></label>
+                    <label><input type="checkbox" name="purgeKind" value="weighing"> 稱重輸入紀錄 <small>午餐長、導師記的全班剩食</small></label>
+                    <label><input type="checkbox" name="purgeKind" value="readings"> 秤的讀數 <small>稱重模組上傳的原始讀數</small></label>
+                    <label><input type="checkbox" name="purgeKind" value="surveys"> 今日菜色問卷 <small>學生交的問卷</small></label>
+                    <label><input type="checkbox" name="purgeKind" value="signins"> 家長簽到 <small>含家長寫給孩子的話</small></label>
+                </fieldset>
+                <div class="sync-actions">
+                    <button class="danger-btn" data-action="purgePreview">🧹 看會刪幾筆…</button>
+                </div>
+                <p id="purgeResult" class="verify-result" role="status"></p>
+            </section>
         </div>
 
         <!-- 獎勵：兌換與抽獎的實體獎品，交給學生之後標記已發放；兌換可以取消並退幣 -->
@@ -935,7 +959,7 @@
             </section>
             <section class="admin-section">
                 <h3>🥄 打菜志工表（Excel）</h3>
-                <p class="field-hint">給各班打菜志工看的每人份量，重點是匙數：每班每道菜一列，有每人建議量（標準、過輕、過重）和全班合計。主食 2 飯匙、主菜 1 匙、副菜一 1 匙、副菜二 1 匙、青菜 1 匙、湯 1 碗。班級範圍和人數跟上面的團膳建議供應量一樣。這張表會發到班上，所以不寫各體位的人數。午餐長和導師在自己的頁面也看得到本班今天的打菜表。</p>
+                <p class="field-hint">每班每位同學每道菜打多少，重點是匙數：每班一段，表頭寫供餐人數和標準、過輕、過重的人數，接著一位同學一列（請假的寫「請假」），最後是全班合計。標準份量：主食 2 飯匙、主菜 1 匙、副菜一 1 匙、副菜二 1 匙、青菜 1 匙、湯 1 碗；兩道副菜過輕多半匙、過重少半匙。班級範圍和人數跟上面的團膳建議供應量一樣；一週的話一天一張工作表。表上有學生姓名，請只發給該班的打菜志工和導師。午餐長和導師在自己的頁面也看得到本班今天的同一張表。</p>
                 <div class="form-row">
                     <label for="exportServingDate">日期</label>
                     <input type="date" id="exportServingDate">

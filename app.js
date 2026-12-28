@@ -300,6 +300,7 @@ function clearUserContent() {
     ['trendToday', 'carbonToday'].forEach((id) => { const el = document.getElementById(id); if (el) el.className = 'trend-today'; });
     resetLotteryState();
     weighState = null;
+    surveyDoneOn = null;
     donationDraft = null;
     ['donateItem', 'donateDesc'].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ''; });
     const qty = document.getElementById('donateQty');
@@ -1121,14 +1122,16 @@ function hideNoticePopup() {
 // ── 每天要做的事做完了：跳一次提示，帶去「關於我們」 ─────────────────
 //
 // 各身分每天要做的事：
-//   學生     拍餐盤
-//   午餐長   拍餐盤＋記錄全班剩食（兩件都做完才跳，哪一件後做都一樣）
+//   學生     今日菜色問卷（使用者指定，2026-12-28；以前是拍餐盤）
+//   午餐長   今日菜色問卷＋記錄全班剩食（兩件都做完才跳，哪一件後做都一樣）
 //   家長     每日簽到
 // 老師、管理員、技術員沒有每天一定要做的事，不跳。
-// 只在「剛做完」的那一刻檢查（拍完、記完、簽完），一天最多跳一次：記在這台裝置、分帳號記，
+// 只在「剛做完」的那一刻檢查（交完問卷、記完、簽完），一天最多跳一次：記在這台裝置、分帳號記，
 // 按「去看看」或「下次再說」都算今天跳過了。
 
-const ABOUT_PROMPT_DELAY_MS = 1500;     // 先讓人看到結果（回饋框、記錄完成的提示）再跳
+const ABOUT_PROMPT_DELAY_MS = 1500;
+/** 今天的問卷交了的話是今天的日期（loadSurveyToday 從伺服器讀；交出去的那一刻直接設），否則 null。 */
+let surveyDoneOn = null;     // 先讓人看到結果（回饋框、記錄完成的提示）再跳
 const aboutPromptKey = (uid) => `lunchAboutPrompt:${uid}`;
 let aboutPromptReturnFocus = null;
 const aboutPromptOpen = () => { const p = document.getElementById('aboutPrompt'); return Boolean(p && !p.classList.contains('hidden')); };
@@ -1137,13 +1140,13 @@ const aboutPromptOpen = () => { const p = document.getElementById('aboutPrompt')
 function dailyTasksDoneText(reason) {
     if (!currentUser) return null;
     if (currentUser.role === 'parent') return reason === 'signin' ? '今天的簽到完成了。' : null;
-    if (currentUser.role !== 'student' || !plateState.scanned) return null;
-    if (!viewTags(currentUser).includes('lunch_leader')) return '今天的餐盤拍好了。';
+    if (currentUser.role !== 'student' || surveyDoneOn !== todayKey()) return null;
+    if (!viewTags(currentUser).includes('lunch_leader')) return '今天的問卷填好了。';
     if (!weighState || !weighState.recorded) return null;
-    return '今天的餐盤拍好了，全班剩食也記好了。';
+    return '今天的問卷填好了，全班剩食也記好了。';
 }
 
-/** 拍完餐盤、記完全班剩食、家長簽到完成時呼叫。reason：plate | weigh | signin */
+/** 交完問卷、記完全班剩食、家長簽到完成時呼叫。reason：survey | weigh | signin */
 function maybePromptAbout(reason) {
     const done = dailyTasksDoneText(reason);
     if (!done) return;
@@ -2497,6 +2500,7 @@ async function submitSurvey(){
             { favoriteFood: favorite, hateFood: hate, reason });
 
         if (data.success) {
+            surveyDoneOn = todayKey();
             displaySurveyResult(favorite, hate);
             if (reasonBox) {
                 reasonBox.value = '';
@@ -2510,6 +2514,7 @@ async function submitSurvey(){
                 "原因：" + reason + "\n\n" +
                 "⏰ 24小時後可再次送出"
             );
+            maybePromptAbout('survey');
         } else {
             if (data.hoursRemaining) {
                 toast(
@@ -3072,8 +3077,17 @@ async function loadRoleData() {
     if (role === 'admin') tasks.push(refreshAdminActive(), loadDevices());
     if (role === 'teacher') tasks.push(loadClassPlates(), loadServingSheet());
     if (isLeader) tasks.push(loadWeighQueue(), loadServingSheet());
-    if (role === 'student') tasks.push(loadPlateToday(), loadLottery(), loadShopItems(), loadMyRank(), loadCleanYesterday(), loadMyRewards(), loadParentMessages());
+    if (role === 'student') tasks.push(loadPlateToday(), loadLottery(), loadShopItems(), loadMyRank(), loadCleanYesterday(), loadMyRewards(), loadParentMessages(), loadSurveyToday());
     await Promise.all(tasks);
+}
+
+/** 今天的問卷交了沒（每日任務的完成提示用；讀不到就當沒交，最多晚一點跳提示）。 */
+async function loadSurveyToday() {
+    if (!currentUser || currentUser.role !== 'student') return;
+    try {
+        const d = await apiRequest('/task/survey-today', 'GET');
+        if (d && d.success) surveyDoneOn = d.done ? d.date : null;
+    } catch (error) { /* 不影響其他畫面 */ }
 }
 
 // ============================================================
@@ -3106,10 +3120,10 @@ async function loadParentMessages() {
 }
 
 // ============================================================
-// 打菜志工表（午餐長專區、導師頁面）：本班今天每道菜每人幾匙、全班共幾匙
+// 打菜志工表（午餐長專區、導師頁面）：本班今天每位同學每道菜打多少、各體位人數、全班合計
 // ============================================================
 // 份量與人數都由後端算（backend/lib/serving.js、lib/attendance.js），跟團膳建議供應量同一套。
-// 後端不回各體位人數與名單：每位同學自己的份量在他首頁的今日菜單。
+// 有座號、姓名與每人份量，只有本班午餐長、導師、管理員拿得到；個人的請假原因不回。
 
 async function loadServingSheet() {
     if (!currentUser) return;
@@ -3131,6 +3145,15 @@ async function loadServingSheet() {
     renderServingSheet(box, d);
 }
 
+/** 份量的數字：2、1、1.5、0.5（單位寫在欄名）。 */
+const servingNum = (n) => (n === null || n === undefined ? '' : String(Math.round(Number(n) * 2) / 2));
+const SERVING_UNIT = { rice: '飯匙', scoops: '匙', bowls: '碗' };
+
+/**
+ * 打菜志工表：本班每位同學每道菜打多少（使用者指定逐人列出，2026-12-28）。
+ * 表頭是有來吃的人各體位幾人；一位同學一列，副菜多打標 ▲、少打標 ▼；請假的整列寫「請假」；
+ * 沒有帳號的人（班級人數比帳號多）照標準份量一列；最後一列全班合計。
+ */
 function renderServingSheet(box, d) {
     const head = html`<p class="serving-head">${d.classLabel}　·　${d.date}　·　供餐 <strong>${d.servings}</strong> 人${d.absent ? `（班級 ${d.enrolled} 人、缺席 ${d.absent} 人）` : ''}</p>`;
     if (!d.served) {
@@ -3142,20 +3165,39 @@ function renderServingSheet(box, d) {
         setHtml(box, html`${head}<p class="menu-empty">今天全班不在學校吃午餐${why}</p>`);
         return;
     }
-    // 匙數最大；公克數、依體位增減各自一行（手機上欄位窄，不要擠在同一行被硬切）
-    const per = (x) => html`<strong>${x.perPerson.standard.text}</strong><span class="serving-g">約 ${x.grams} g</span>${x.adjusts
-        ? html`<span class="serving-adj">過輕 ${x.perPerson.underweight.text}</span><span class="serving-adj">過重 ${x.perPerson.overweight.text}</span>` : ''}`;
+    const c = d.counts || {};
+    const dishes = d.dishes || [];
+    const counts = html`<ul class="serving-counts" aria-label="今天有來吃的同學各體位人數">
+        <li><span>標準</span><strong>${c.standard || 0}</strong> 人</li>
+        <li class="is-under"><span>過輕</span><strong>${c.underweight || 0}</strong> 人</li>
+        <li class="is-over"><span>過重</span><strong>${c.overweight || 0}</strong> 人</li>
+        ${c.noData ? html`<li class="is-none"><span>無體位資料</span><strong>${c.noData}</strong> 人</li>` : ''}
+    </ul>`;
+    const mark = { more: '▲', less: '▼' };
+    const cell = (u, x) => {
+        const ch = u.change && u.change[x.slot];
+        return ch
+            ? html`<td class="num serving-${ch}">${servingNum(u.amounts[x.slot])}<span aria-hidden="true">${mark[ch]}</span></td>`
+            : html`<td class="num">${servingNum(u.amounts[x.slot])}</td>`;
+    };
+    const who = (seat, name) => html`<th scope="row" class="serving-who">${seat === null ? '' : html`<span class="serving-seat">${seat || '—'}</span>`}${name}</th>`;
+    const rows = (d.students || []).map((u) => (u.absent
+        ? html`<tr class="is-absent">${who(u.seatNo, u.name)}<td colspan="${dishes.length}" class="serving-off">請假</td></tr>`
+        : html`<tr${u.note ? html` title="${u.note}"` : ''}>${who(u.seatNo, u.name)}${html.join(dishes.map((x) => cell(u, x)))}</tr>`));
+    if (d.extra > 0) {
+        rows.push(html`<tr class="is-extra">${who(null, `沒有帳號 ${d.extra} 人`)}${html.join(dishes.map((x) => html`<td class="num">${servingNum(x.standard * d.extra)}</td>`))}</tr>`);
+    }
     const r = d.rule || {};
-    setHtml(box, html`${head}
-        <div class="table-scroll"><table class="serving-table">
-            <thead><tr><th scope="col">菜色</th><th scope="col">每人建議量</th><th scope="col" class="serving-total">全班合計</th></tr></thead>
-            <tbody>${html.join((d.rows || []).map((x) => html`<tr>
-                <td class="serving-dish"><span class="menu-slot">${x.label}</span><span class="serving-name">${SLOT_ICON[x.slot] || '🍽️'} ${x.name}</span></td>
-                <td class="serving-per">${per(x)}</td>
-                <td class="serving-total">${x.totalText}</td>
-            </tr>`))}</tbody>
+    setHtml(box, html`${head}${counts}
+        <div class="table-scroll serving-scroll"><table class="serving-table">
+            <thead><tr><th scope="col" class="serving-who">座號　姓名</th>${html.join(dishes.map((x) => html`<th scope="col" class="num">
+                <span class="serving-slot">${x.label}</span><span class="serving-dishname">${x.name}</span><span class="serving-unit">${SERVING_UNIT[x.unit] || x.unitWord || ''}</span>
+            </th>`))}</tr></thead>
+            <tbody>${html.join(rows)}</tbody>
+            <tfoot><tr>${who(null, '全班合計')}${html.join(dishes.map((x) => html`<td class="num">${servingNum(x.total)}<span class="serving-unit">${SERVING_UNIT[x.unit] || ''}</span></td>`))}</tr></tfoot>
         </table></div>
-        <p class="field-hint">每人：主食 2 飯匙（約 ${r.stapleG || 130} g）；主菜、副菜一、副菜二、青菜各 1 匙（一匙約 ${r.scoopG || 150} g）；湯 1 碗（約 ${r.bowlG || 150} g）。兩道副菜依體位增減半匙，全班合計已經算進去；每位同學自己的份量在他首頁的「今日菜單」，打菜時請同學自己說。</p>`);
+        <p class="field-hint serving-legend"><span class="serving-more">▲</span> 過輕：副菜多打半匙　<span class="serving-less">▼</span> 過重：副菜少打半匙</p>
+        <p class="field-hint">標準：主食 2 飯匙（約 ${r.stapleG || 130} g）；主菜、副菜一、副菜二、蔬菜各 1 匙（一匙約 ${r.scoopG || 150} g）；湯 1 碗（約 ${r.bowlG || 150} g）。沒有身高體重資料的同學照標準份量。表格太寬時可以左右滑。</p>`);
 }
 
 // ============================================================
@@ -3371,7 +3413,6 @@ function capturePlate(el) {
             renderPlate(data.scan, { served: true, model: data.model });
             await loadUserData();
             await Promise.all([loadPlateToday(), loadMyRank()]);
-            maybePromptAbout('plate');
         } catch (error) {
             toast('辨識失敗：' + (error.message || '請稍後再試'));
             await loadPlateToday();

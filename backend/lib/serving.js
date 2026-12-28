@@ -13,7 +13,7 @@
  * 建議攝取熱量（正常 774、過重／過輕 ±50 大卡）是另一個顯示，這裡不動它。
  *
  * 同一套份量用在四個地方，數字一定一致：首頁的今日菜單（個人）、團膳建議供應量（Excel）、
- * 打菜志工表（午餐長與導師頁面、Excel，見 servingSheet）。
+ * 打菜志工表（午餐長與導師頁面、Excel，見 studentServing：每位同學每道菜打多少）。
  */
 const { SERVING } = require('../config/schema');
 const { intakeAdvice, UNDERWEIGHT, NORMAL, OVERWEIGHT } = require('./bmi');
@@ -130,36 +130,84 @@ function bodyGroups(students, head, settings) {
   return { ...k, [NO_DATA]: Math.max(0, head.servings - known) };
 }
 
+/** 座號排序：數字小的在前，沒有座號的排最後，再依姓名。 */
+function bySeat(a, b) {
+  const x = Number(a.seatNo);
+  const y = Number(b.seatNo);
+  const ax = Number.isFinite(x) && String(a.seatNo || '').trim() !== '' ? x : Infinity;
+  const by = Number.isFinite(y) && String(b.seatNo || '').trim() !== '' ? y : Infinity;
+  if (ax !== by) return ax - by;
+  return String(a.displayName || '').localeCompare(String(b.displayName || ''), 'zh-Hant');
+}
+
 /**
- * 打菜志工表：一班的每道菜，每人建議量（標準、過輕、過重）與全班合計。重點是匙數。
- * @param {Array<{slot, label?, name}>} dishes  當日菜單
- * @param {object} groups  bodyGroups() 的結果（有來吃的人）
- * @returns {Array<{slot, name, unit, unitWord, grams, adjusts, perPerson:{standard, underweight, overweight}, total, totalText}>}
- *   perPerson 每一格是 { amount, text }；grams 是標準份量約幾公克；adjusts＝這道菜依體位增減
+ * 打菜志工表（逐人）：這班每位同學每道菜打多少（使用者指定，2026-12-28）。
+ * 一位同學一列；請假的同學也列出來（不打菜）；名冊上沒有帳號的人（班級人數比帳號多）照標準份量另外一列。
+ *
+ * @param {Array<{slot, name}>} dishes  當日菜單
+ * @param {Array<{id, seatNo, displayName, isActive, bmi, heightCm, weightKg, age, gender}>} students  這班的學生帳號
+ * @param {{whole, absentees:Map, servings:number, enrolled:number}} head  headcounts() 這班的結果
+ * @returns {{
+ *   dishes: Array<{slot, name, unit, unitWord}>,
+ *   rows: Array<{seatNo, name, absent:boolean, noData:boolean,
+ *                amounts:Object<slot,number>, change:Object<slot,'more'|'less'|null>, note:string}>,
+ *   extra: number,                       // 沒有帳號、照標準份量的人數
+ *   standard: Object<slot,number>,       // 標準每人份量
+ *   totals: Object<slot,number>,         // 全班合計（有來吃的人＋沒有帳號的人）
+ *   groups: object                       // bodyGroups()：有來吃的人各體位幾人
+ * }}
  */
-function servingSheet(dishes, groups, opts = {}) {
-  return (Array.isArray(dishes) ? dishes : []).map((d) => {
-    const std = amountFor(d.slot, null, opts);
-    if (!std) return null;
-    const under = amountFor(d.slot, UNDERWEIGHT, opts);
-    const over = amountFor(d.slot, OVERWEIGHT, opts);
-    const amountOf = (cat) => (cat === UNDERWEIGHT ? under : cat === OVERWEIGHT ? over : std).amount;
-    const total = Object.entries(groups || {}).reduce((sum, [cat, n]) => sum + amountOf(cat) * (Number(n) || 0), 0);
-    const cell = (a) => ({ amount: a.amount, text: amountText(a) });
+function studentServing(dishes, students, head, settings, opts = {}) {
+  const list = (Array.isArray(dishes) ? dishes : []).filter((d) => SERVING.bySlot[d.slot]);
+  const standard = {};
+  list.forEach((d) => { standard[d.slot] = amountFor(d.slot, null, opts).amount; });
+  const totals = Object.fromEntries(list.map((d) => [d.slot, 0]));
+  const active = students.filter((u) => u.isActive !== false).sort(bySeat);
+
+  const rows = active.map((u) => {
+    const absent = Boolean(head.whole) || head.absentees.has(u.id);
+    const cat = intakeAdvice(u, settings).category;
+    const noData = ![NORMAL, OVERWEIGHT, UNDERWEIGHT].includes(cat);
+    const amounts = {};
+    const change = {};
+    list.forEach((d) => {
+      if (absent) { amounts[d.slot] = null; change[d.slot] = null; return; }
+      const a = amountFor(d.slot, noData ? null : cat, opts);
+      amounts[d.slot] = a.amount;
+      change[d.slot] = a.amount > a.standard ? 'more' : a.amount < a.standard ? 'less' : null;
+      totals[d.slot] += a.amount;
+    });
+    const more = Object.values(change).includes('more');
+    const less = Object.values(change).includes('less');
+    const step = scoopWords(SERVING.bmiStepScoop);
+    let note = '';
+    // 個人的請假原因不寫（這張表午餐長看得到，他也是學生）；整班缺席的原因在表頭
+    if (absent) note = '請假';
+    else if (more) note = `${cat}：副菜各多${step}`;
+    else if (less) note = `${cat}：副菜各少${step}`;
+    else if (noData) note = '沒有身高體重，照標準份量';
     return {
-      slot: d.slot,
-      name: d.name,
-      unit: std.unit,
-      unitWord: UNIT_WORD[std.unit],
-      grams: std.grams,
-      adjusts: under.amount !== std.amount || over.amount !== std.amount,
-      perPerson: { standard: cell(std), underweight: cell(under), overweight: cell(over) },
-      total,
-      totalText: amountText({ ...std, amount: total }),
+      seatNo: u.seatNo || '', name: u.displayName || '', absent, noData, amounts, change, note,
     };
-  }).filter(Boolean);
+  });
+
+  // 班級人數比帳號多：多出來的人照標準份量（跟團膳建議供應量同一套，見 bodyGroups）
+  const extra = head.whole ? 0 : Math.max(0, head.servings - rows.filter((r) => !r.absent).length);
+  list.forEach((d) => { totals[d.slot] += standard[d.slot] * extra; });
+
+  return {
+    dishes: list.map((d) => {
+      const a = amountFor(d.slot, null, opts);
+      return { slot: d.slot, name: d.name, unit: a.unit, unitWord: UNIT_WORD[a.unit] };
+    }),
+    rows,
+    extra,
+    standard,
+    totals,
+    groups: bodyGroups(students, head, settings),
+  };
 }
 
 module.exports = {
-  servingPlan, amountFor, amountText, scoopWords, countWords, bodyGroups, servingSheet, NO_DATA, UNIT_WORD,
+  servingPlan, amountFor, amountText, scoopWords, countWords, bodyGroups, studentServing, bySeat, NO_DATA, UNIT_WORD,
 };
