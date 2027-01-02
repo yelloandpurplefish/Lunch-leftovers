@@ -37,6 +37,8 @@
    - `TRUST_PROXY`: 1（在 Render、Caddy 等反向代理後面時必設，依 IP 的限制才會正確）
    - `HTTPS_UPGRADE`: true（前面有 HTTPS 時）
    - `STUDENT_SHEET_URL`、`STUDENT_SHEET_TOKEN`: 學生名冊試算表（表上有學生密碼，密鑰請當成機密）
+   - `PLATE_PHOTO_URL`、`PLATE_PHOTO_TOKEN`: 選用，餐盤照片存到 Google 雲端硬碟
+     （設定步驟見 `google-apps-script/save-plate-photos.gs` 開頭；兩個都填才啟用，啟用後學生第一次拍照前會先問）
    - `NODE_ENV`: production
    - `PORT`: 3000
 

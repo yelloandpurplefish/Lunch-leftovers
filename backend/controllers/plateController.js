@@ -2,19 +2,21 @@
  * 餐盤辨識：學生吃完拍一張自己的餐盤 → 模型判斷剩多少 → 級距決定回饋與 ESG 幣。
  *
  *  · 一人一天一次（使用者指定）：拍過就鎖住，辨識錯了由管理員更正（adminRosterController）
- *  · **照片不存**：只存結果。學生的照片是個資，而系統沒有需要回看照片的功能
+ *  · **照片要學生同意才存**：資料庫只存結果；照片存檔有設定、而且學生同意過，
+ *    才在背景送到 Google 雲端硬碟（lib/platePhotos.js）。不同意照樣辨識、照樣發幣
  *  · 不供餐的日子不收
  *  · 結果、餘額、總帳在同一個 transaction 裡寫（lib/plates.js）
  *
  * 老師不再逐生勾選「吃完」——當天吃得怎麼樣一律以這裡的結果為準；
  * 老師可以看本班的結果（getClassPlates），但不能改。
  */
-const { db } = require('../config/firebase');
+const { db, admin } = require('../config/firebase');
 const { COL, ROLES, PLATE } = require('../config/schema');
 const { today, isYmd, daysAgo } = require('../lib/dates');
 const { getDayMenu } = require('../lib/dailyMenu');
 const plateModel = require('../lib/plateModel');
 const plates = require('../lib/plates');
+const platePhotos = require('../lib/platePhotos');
 const { targetClassId } = require('../middleware/auth');
 const { boundStudentOf } = require('../lib/roster');
 
@@ -64,7 +66,7 @@ function summarizeRecent(list, days) {
   return { days, scannedDays: list.length, cleanDays: clean };
 }
 
-/** GET /api/plate/today — 今天的結果、近 7 天、模型能不能用、四級額度。 */
+/** GET /api/plate/today — 今天的結果、近 7 天、模型能不能用、四級額度、照片存檔的選擇。 */
 const getTodayScan = async (req, res) => {
   try {
     const date = today();
@@ -93,6 +95,10 @@ const getTodayScan = async (req, res) => {
       recent,
       stats: summarizeRecent(recent, 7),
       tiers,
+      // 只有拍照的人要選；家長看孩子的結果時不帶
+      photo: req.user.role !== ROLES.PARENT
+        ? { enabled: platePhotos.configured(), consent: platePhotos.consentOf(req.userDoc) }
+        : null,
     });
   } catch (error) {
     console.error('取得今日餐盤紀錄失敗:', error);
@@ -136,6 +142,17 @@ const scanPlate = async (req, res) => {
       model: { mode: result.mode, version: result.modelVersion, label: result.label, confidence: result.confidence },
     });
 
+    // 結果寫好了才送照片；在背景送，學生不必等
+    if (platePhotos.consentOf(req.userDoc) === true) {
+      platePhotos.archive({
+        date,
+        level: written.tier.level,
+        leftoverPct: written.pct,
+        confidence: result.confidence,
+        buffer: decoded.buffer,
+      });
+    }
+
     const saved = await plates.scanRef(req.user.uid, date).get();
     const scan = plates.present(saved.id, saved.data());
     return res.status(200).json({
@@ -150,6 +167,29 @@ const scanPlate = async (req, res) => {
     if (error.status && error.status < 500) return bad(res, error.status, error.message);
     console.error('餐盤辨識失敗:', error);
     return bad(res, 500, error.message || '餐盤辨識失敗');
+  }
+};
+
+/**
+ * PUT /api/plate/photo-consent
+ * body: { agreed: boolean }  學生選擇照片可不可以存檔。隨時可以改，只影響之後拍的照片。
+ */
+const setPhotoConsent = async (req, res) => {
+  try {
+    const agreed = req.body && req.body.agreed;
+    if (typeof agreed !== 'boolean') return bad(res, 400, '請選擇同意或不同意');
+    if (!platePhotos.configured()) return bad(res, 409, '目前沒有開啟照片存檔，不需要選擇');
+    await db.collection(COL.users).doc(req.user.uid).update({
+      photoConsent: {
+        agreed,
+        version: PLATE.photoConsentVersion,
+        at: admin.firestore.FieldValue.serverTimestamp(),
+      },
+    });
+    return res.status(200).json({ success: true, photo: { enabled: true, consent: agreed } });
+  } catch (error) {
+    console.error('儲存照片存檔的選擇失敗:', error);
+    return bad(res, 500, error.message || '儲存失敗');
   }
 };
 
@@ -201,4 +241,4 @@ const getClassPlates = async (req, res) => {
   }
 };
 
-module.exports = { getTodayScan, scanPlate, getClassPlates, decodeImage, recentOf, summarizeRecent, tierTable };
+module.exports = { getTodayScan, scanPlate, setPhotoConsent, getClassPlates, decodeImage, recentOf, summarizeRecent, tierTable };

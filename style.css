@@ -4506,6 +4506,32 @@ body.about-prompt-open{ overflow:hidden; }
 .parent-history-card .parent-msg-text{ margin:0; font-size:16px; }
 .parent-history-card .parent-msg-meta{ margin:4px 0 0; font-size:13px; }
 
+/* 照片存檔的同意：說明自己捲動，按鈕一直看得到；兩個選擇一樣大、一樣顯眼 */
+.about-prompt .photo-consent-card{ width:min(100%, 480px); max-height:100%; display:flex; flex-direction:column; }
+.photo-consent-body{
+    flex:1 1 auto; min-height:0; margin-top:8px; overflow-y:auto; text-align:left;
+    /* 下面還有字沒看到時，底部有一道陰影；捲到底就被白色蓋掉 */
+    background:
+        linear-gradient(rgba(255,255,255,0), #fff 70%) 0 100% / 100% 36px no-repeat local,
+        linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.16)) 0 100% / 100% 12px no-repeat scroll;
+}
+.photo-consent-body dl{ margin:0; }
+.photo-consent-body dt{ margin-top:10px; font-size:14px; font-weight:bold; color:var(--brand); }
+.photo-consent-body dt:first-child{ margin-top:0; }
+.photo-consent-body dd{ margin:0; font-size:15px; line-height:1.6; }
+.about-prompt-card .photo-consent-free{ margin:0 0 12px; padding:10px 12px; border-radius:var(--radius-sm); background:var(--brand-soft); }
+.about-prompt-card .photo-consent-tip{ margin-top:12px; }
+.photo-consent-actions{ display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
+.photo-consent-actions button{
+    flex:1 1 160px; margin:0; padding:12px 10px;
+    border:2px solid var(--brand); border-radius:var(--radius-sm);
+    background:#fff; color:var(--brand); font-size:16px; font-weight:bold;
+}
+.photo-consent-actions button:hover{ background:var(--brand-soft); }
+.photo-consent-card > .link-btn{ align-self:center; margin:12px 0 0; padding:6px 10px; color:var(--muted); font-size:14px; }
+#platePhoto .link-btn{ margin:0; }
+#platePhoto:empty{ display:none; }
+
 /* ===== 打菜志工表（午餐長專區、導師頁面）：重點是匙數 ===== */
 .serving-sheet{ text-align:left; }
 #leaderServingBox{ margin-top:var(--stack); }

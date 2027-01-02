@@ -267,7 +267,10 @@
         <h2>📷 今日午餐<span id="plateWho" class="plate-who"></span></h2>
 
         <p class="field-hint" id="plateHint">吃完後拍一張自己的餐盤，系統判斷剩多少並發 ESG 幣。
-            <strong>一天只能拍一次</strong>，結果有誤請找管理員更正。照片只用來辨識，不會存下來。</p>
+            <strong>一天只能拍一次</strong>，結果有誤請找管理員更正。</p>
+
+        <!-- 照片存不存、學生的選擇與「變更」（見 app.js renderPhotoConsent） -->
+        <p class="field-hint" id="platePhoto"></p>
 
         <div id="plateTiers" class="plate-tiers"></div>
 
@@ -1227,6 +1230,31 @@
             <button type="button" class="secondary-btn hidden" data-action="olderParentHistory" id="parentHistoryOlder">看更早的</button>
             <button type="button" data-action="closeParentHistory" id="parentHistoryClose">關閉</button>
         </div>
+    </div>
+</div>
+
+<!-- 照片存檔的同意：第一次拍餐盤之前問一次，之後按「變更」可以改（見 app.js openPhotoConsent）。
+     內容有實質改變時，backend/config/schema.js 的 PLATE.photoConsentVersion 要 +1，每個人會重新問一次。 -->
+<div id="photoConsent" class="about-prompt hidden" role="dialog" aria-modal="true" aria-labelledby="photoConsentTitle">
+    <div class="about-prompt-backdrop" data-action="cancelPhotoConsent"></div>
+    <div class="about-prompt-card photo-consent-card">
+        <h3 id="photoConsentTitle">📷 照片可以存下來嗎？</h3>
+        <div id="photoConsentBody" class="photo-consent-body" tabindex="0" role="region" aria-label="照片存檔說明">
+            <p class="photo-consent-free"><strong>不同意也沒關係</strong>：一樣可以拍餐盤、拿 ESG 幣，照片辨識完就丟掉。</p>
+            <dl>
+                <dt>會存什麼</dt><dd>餐盤照片、日期和辨識結果（例如「剩一點」）。</dd>
+                <dt>不會存什麼</dt><dd>你的姓名、學號、班級和座號。</dd>
+                <dt>用來做什麼</dt><dd>檢查辨識準不準，讓它越來越準。</dd>
+                <dt>存在哪裡</dt><dd>本計畫的 Google 雲端硬碟，只有管理人員看得到。</dd>
+                <dt>之後想改</dt><dd>在「今日午餐」按「變更」，之後拍的就照新的選擇。已經存的照片沒有記是誰拍的，所以沒辦法挑出來刪掉。</dd>
+            </dl>
+            <p class="field-hint photo-consent-tip">拍的時候只拍餐盤，不要拍到臉或名字。不確定要不要同意，先問家長或老師。</p>
+        </div>
+        <div class="photo-consent-actions">
+            <button type="button" data-action="choosePhotoConsent" data-agreed="yes" id="photoConsentYes">同意存下來</button>
+            <button type="button" data-action="choosePhotoConsent" data-agreed="no" id="photoConsentNo">不同意，只辨識</button>
+        </div>
+        <button type="button" class="link-btn" data-action="cancelPhotoConsent" id="photoConsentCancel">先不決定</button>
     </div>
 </div>
 

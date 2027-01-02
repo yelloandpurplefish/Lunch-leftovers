@@ -35,10 +35,14 @@
  *       執行身分：我　／　誰可以存取：任何人
  *       （後端是機器，沒有 Google 帳號可登入；安全性由密鑰負責）
  *  6. 用無痕視窗開部署網址，看到 {"ok":true,...} 就是通了
+ *  7. 把網址與密鑰填進後端 .env，重新啟動後端：
+ *       PLATE_PHOTO_URL=https://script.google.com/macros/s/AKfy..../exec
+ *       PLATE_PHOTO_TOKEN=（與 PHOTO_TOKEN 相同）
+ *     之後學生第一次拍餐盤前會先問可不可以存，同意的才會送過來
  *
  * 之後改了程式：部署 → 管理部署作業 → 編輯 → 版本選「新版本」，網址不會變。
  *
- * ## 後端要送什麼（POST，內容是 JSON）
+ * ## 後端送來的內容（backend/lib/platePhotos.js，POST，JSON）
  *
  *   {
  *     "token":       "與 PHOTO_TOKEN 相同",

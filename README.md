@@ -274,7 +274,15 @@ food-guardian/
 ### 餐盤辨識模型
 - 模型檔：`backend/models/plate-classifier/`（Keras 轉出的 TF.js layers-model，MobileNetV2 底，四類：
   `0-3%`、`4-20%`、`21-50%`、`51-100%`）；程式在 `backend/lib/plateModel.js`
-- 在後端跑：學生改不了結果，發 ESG 幣才可信。照片只用來辨識，不會存下來
+- 在後端跑：學生改不了結果，發 ESG 幣才可信
+- **照片存檔（選用，要學生同意）**：後端設了 `PLATE_PHOTO_URL`、`PLATE_PHOTO_TOKEN` 才會啟用。
+  學生第一次拍餐盤之前會先問可不可以存；同意的人，照片在辨識後由後端於背景送到 Google 雲端硬碟，
+  依辨識結果分成四個資料夾，檔名不含姓名、學號、班級、座號。不同意照樣辨識、照樣拿幣，也可以隨時變更。
+  沒設定時照片只用來辨識，不存也不問
+  - 雲端硬碟的設定步驟在 `google-apps-script/save-plate-photos.gs` 開頭；後端在 `backend/lib/platePhotos.js`
+  - 改了同意說明（`index.html` 的 `#photoConsent`）的用途、地點、誰看得到，要把 `backend/config/schema.js`
+    的 `photoConsentVersion` +1，每位學生會重新問一次
+  - 管理員更正辨識結果時，已經存的照片不會換資料夾
 - 流程：sharp 解 JPEG／PNG／WebP、依 EXIF 轉正、拉伸成 224×224 → 像素 ÷ 127.5 − 1 → 模型 → 四類機率
 - **級距看機率最高的那一類**（決定回饋與幣）；畫面上的「剩約幾 %」是各類中點的機率加權平均，
   再夾回該級距的範圍內，所以數字和級距不會互相矛盾
@@ -313,6 +321,7 @@ leaderboard、support、stats、task、admin、tech、device）。秤的端點�
 - `POST /api/auth/change-password` - 第一次登入（或被重設後）把學校發的密碼換成自己的（只給待更換的帳號）
 - `GET /api/user/profile` - 自己的資料（唯讀；前端每 60 秒自動更新時會呼叫）
 - `GET /api/plate/today`、`POST /api/plate/scan` - 今日午餐：看結果、拍餐盤
+- `PUT /api/plate/photo-consent` - 學生選擇餐盤照片可不可以存檔（body：`agreed` true／false）
 - `GET /api/record/weigh-queue`、`POST /api/record/weigh` - 全班剩食紀錄（合併稱重；body：`leftoverG` 手動、`emptied` 吃光、都沒有就讀秤）
 - `GET /api/lottery/pool`、`POST /api/lottery/spin` - 輪盤上的獎池、抽一次（回傳中獎獎品的 id）
 - `GET｜POST /api/parent/donations`、`POST /api/parent/donations/:id/withdraw` - 家長分享物資

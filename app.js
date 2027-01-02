@@ -265,7 +265,7 @@ function logout(message) {
  * 共用的教室電腦上，下一個人打開開發者工具就看得到。
  */
 function clearUserContent() {
-    const ids = ['plateResult', 'plateRecent', 'plateTiers', 'classPlateList', 'classPlateSummary',
+    const ids = ['plateResult', 'plateRecent', 'plateTiers', 'platePhoto', 'classPlateList', 'classPlateSummary',
         'childStatus', 'weighQueue', 'lotteryStatus', 'lotteryResult', 'lotteryPrizeList', 'lotteryWheel',
         'myDonations', 'donateResult', 'donateConfirm',
         'heroBoardList', 'heroMine', 'classBoardList', 'classMine', 'trendToday', 'carbonToday', 'carbonTree', 'leftoverBars', 'leftoverLine',
@@ -297,6 +297,8 @@ function clearUserContent() {
     closeBmiTable();
     lastIntake = null;
     closeParentHistory();
+    closePhotoConsent();
+    plateState = { ...PLATE_STATE_EMPTY };
     const parentMsg = document.getElementById('parentMsgCard');
     if (parentMsg) parentMsg.classList.add('hidden');
     ['noticePopupList', 'noticePopupCount'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ''; });
@@ -889,6 +891,7 @@ function dialogKeys(e, stopIds, close) {
 document.addEventListener('keydown', (e) => {
     if (bmiTableOpen()) dialogKeys(e, ['bmiTableSource', 'bmiTableClose'], closeBmiTable);
     else if (parentHistoryOpen()) dialogKeys(e, ['parentHistoryList', 'parentHistoryOlder', 'parentHistoryClose'], closeParentHistory);
+    else if (photoConsentOpen()) dialogKeys(e, ['photoConsentBody', 'photoConsentYes', 'photoConsentNo', 'photoConsentCancel'], closePhotoConsent);
 });
 
 // 獲取有效的 JWT Token
@@ -3430,10 +3433,11 @@ function downscaleImage(file, maxSide = 1024) {
 // 學生：今日午餐（拍自己的餐盤 → 剩多少 → 回饋與 ESG 幣）
 // ============================================================
 //
-// 辨識在後端跑（模型端點見 backend/lib/plateModel.js）。照片只用來辨識，不會存下來。
+// 辨識在後端跑（模型端點見 backend/lib/plateModel.js）。照片要學生同意才會存檔，第一次拍之前先問。
 // 一天只能拍一次；結果有誤請找管理員更正。
 
-let plateState = { served: false, ready: false, scanned: false };
+const PLATE_STATE_EMPTY = { served: false, ready: false, scanned: false, photo: null };
+let plateState = { ...PLATE_STATE_EMPTY };     // photo：{ enabled, consent: true｜false｜null（還沒問過） }
 
 async function loadPlateToday() {
     const box = document.getElementById('plateResult');
@@ -3504,7 +3508,9 @@ function renderPlate(scan, ctx) {
         served: Boolean(ctx.served),
         ready: Boolean(ctx.model && ctx.model.ready),
         scanned: Boolean(scan),
+        photo: ctx.photo || plateState.photo,
     };
+    renderPhotoConsent();
 
     let blocked = '';
     if (scan) blocked = '今天已經拍過了。結果有誤請找管理員更正。';
@@ -3538,8 +3544,86 @@ function plateFeedbackHtml(scan) {
         </div>`;
 }
 
+// ── 照片存檔的同意 ──────────────────────────────────────────
+
+/** 「今日午餐」說明下面那一行：照片存不存、目前的選擇。沒開存檔時就是以前的說明。 */
+function renderPhotoConsent() {
+    const el = document.getElementById('platePhoto');
+    if (!el) return;
+    const photo = plateState.photo;
+    if (!photo) { el.textContent = ''; return; }
+    if (!photo.enabled) { el.textContent = '照片只用來辨識，不會存下來。'; return; }
+    if (photo.consent === null) { el.textContent = '第一次拍之前，會先問你照片可不可以存下來。'; return; }
+    setHtml(el, html`${photo.consent ? '你同意把餐盤照片存下來。' : '你選擇不存照片，辨識完就丟掉。'}<button
+        type="button" class="link-btn" data-action="changePhotoConsent">變更</button>`);
+}
+
+let photoConsentNext = null;            // 選好之後要接著做的事（第一次拍照：打開相機）
+let photoConsentReturnFocus = null;
+const photoConsentOpen = () => { const p = document.getElementById('photoConsent'); return Boolean(p && !p.classList.contains('hidden')); };
+
+function openPhotoConsent(next = null) {
+    const box = document.getElementById('photoConsent');
+    if (!box || !currentUser) return;
+    photoConsentNext = next;
+    photoConsentReturnFocus = document.activeElement;
+    box.classList.remove('hidden');
+    document.body.classList.add('about-prompt-open');
+    const body = document.getElementById('photoConsentBody');
+    body.scrollTop = 0;
+    body.focus({ preventScroll: true });       // 停在說明上，不預先選好「同意」
+}
+
+function closePhotoConsent() {
+    photoConsentNext = null;
+    if (!photoConsentOpen()) return;
+    document.getElementById('photoConsent').classList.add('hidden');
+    document.body.classList.remove('about-prompt-open');
+    const back = photoConsentReturnFocus;
+    photoConsentReturnFocus = null;
+    if (back && typeof back.focus === 'function' && document.contains(back)) back.focus();
+}
+
+/**
+ * 按了「同意」或「不同意」。相機要在這次點擊裡直接打開（手機瀏覽器不讓程式等完網路再開），
+ * 所以一邊存選擇、一邊繼續；拍好之後會先等選擇存好才送去辨識。
+ */
+function choosePhotoConsent(el) {
+    const next = photoConsentNext;
+    const saving = savePhotoConsent(el.dataset.agreed === 'yes', !next);
+    closePhotoConsent();
+    if (next) next(saving);
+}
+
+/** 第一次沒存成功就當作還沒選：後端不會存照片，下次拍之前再問一次。 */
+async function savePhotoConsent(agreed, announce) {
+    const uid = currentUser && currentUser.uid;
+    let data = null;
+    try {
+        data = await apiRequest('/plate/photo-consent', 'PUT', { agreed });
+    } catch (error) { /* 下面統一處理 */ }
+    if (!currentUser || currentUser.uid !== uid) return;
+    if (!data || !data.success) {
+        // 變更時沒存到：後端還是原來的選擇，要講清楚，不能讓人以為已經改了
+        toast(announce ? '沒有改成功，還是原來的選擇，請再試一次' : '沒有記住你的選擇，下次拍之前會再問一次', false);
+        return;
+    }
+    plateState.photo = data.photo;
+    renderPhotoConsent();
+    if (announce) toast(agreed ? '好，之後的餐盤照片會存下來' : '好，之後的餐盤照片不會存');
+}
+
 function capturePlate(el) {
     if (!plateState.served || !plateState.ready || plateState.scanned) return;
+    if (plateState.photo && plateState.photo.enabled && plateState.photo.consent === null) {
+        openPhotoConsent((saving) => pickPlatePhoto(el, saving));
+        return;
+    }
+    pickPlatePhoto(el);
+}
+
+/** 打開相機 → 確認 → 送去辨識。consentSaving：第一次拍時，同意與否還在存的那個請求。 */
+function pickPlatePhoto(el, consentSaving = null) {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
@@ -3552,6 +3636,7 @@ function capturePlate(el) {
         el.textContent = '辨識中…';
         try {
             const image = await downscaleImage(file);
+            await consentSaving;
             const data = await apiRequest('/plate/scan', 'POST', { image });
             if (!data.success) {
                 toast(data.message || '辨識失敗');
@@ -4394,6 +4479,9 @@ const ACTION_HANDLERS = {
     loadClassPlates: () => loadClassPlates(),
     // 學生：拍餐盤
     capturePlate: (el) => capturePlate(el),
+    choosePhotoConsent: (el) => choosePhotoConsent(el),
+    changePhotoConsent: () => openPhotoConsent(),
+    cancelPhotoConsent: () => closePhotoConsent(),
     togglePassword: (el) => togglePassword(el),
     // 技術員：稱重模組
     loadDevices,

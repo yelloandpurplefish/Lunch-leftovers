@@ -41,7 +41,7 @@ const COL = {
   // 紀錄
   mealSessions: 'meal_sessions', // 一班一天一場：午餐長依序稱重的全班剩食量
   dishLeftovers: 'dish_leftovers', // 每班每天每道菜的剩餘量（支援跨班查詢）
-  /** 學生拍自己餐盤的辨識結果：一人一天一筆（照片不存）。 */
+  /** 學生拍自己餐盤的辨識結果：一人一天一筆（照片不在資料庫裡，見 lib/platePhotos.js）。 */
   plateScans: 'plate_scans',
   coinTx: 'coin_transactions',   // ESG 幣總帳
 
@@ -203,6 +203,11 @@ const TUNABLE_DOC_ID = 'coin_rules';
  * 一人一天只能拍一次；辨識錯了由管理員手動更正（見 lib/plates.js）。
  */
 const PLATE = {
+  /**
+   * 照片存檔同意書的版本。index.html 的 #photoConsent 內容有實質改變（用途、存放地點、誰看得到…）時 +1，
+   * 每位學生下次拍餐盤會重新問一次；沒重新同意之前照片不會存。
+   */
+  photoConsentVersion: 1,
   /** 解碼後的照片上限。前端會先縮到長邊 1024px，正常只有一兩百 KB。 */
   maxImageBytes: 3 * 1024 * 1024,
   /**

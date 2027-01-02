@@ -242,6 +242,7 @@ app.listen(PORT, async () => {
   startSelfPing();
   // 餐盤辨識模型先在背景載入並暖機（不等它；失敗只寫日誌，拍照會回 503，見 lib/plateModel.js）
   require('./lib/plateModel').preload();
+  console.log(require('./lib/platePhotos').statusText());
   console.log(`📊 健康檢查: http://localhost:${PORT}/health`);
   console.log(`🌐 前端頁面: http://localhost:${PORT}`);
 
