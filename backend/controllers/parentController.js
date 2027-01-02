@@ -210,27 +210,49 @@ const getChildStatus = async (req, res) => {
   }
 };
 
-/** 孩子首頁看得到最近幾天的家長的話。 */
+/** 孩子首頁看得到最近幾天的家長的話；更早的在「歷史」裡。 */
 const MESSAGE_DAYS = 7;
+/** 「歷史」一次給幾筆（再往前按「看更早的」）。 */
+const MESSAGE_PAGE = 50;
+
+/** 這一筆可不可以給孩子看：這個功能上線前寫的話（沒有 visibleToChild）家長不知道孩子會看到，不給。 */
+const childCanSee = (x) => x.visibleToChild === true && Boolean(x.comment);
+const messageForChild = (x) => ({ date: x.date, parentName: x.parentName || '', comment: x.comment });
 
 /**
- * GET /api/user/parent-messages — 學生：家長最近 7 天簽到時寫給我的話（新的在前）。
+ * GET /api/user/parent-messages — 學生：家長簽到時寫給我的話（新的在前）。
+ *   不帶參數        首頁用：最近 7 天，hasHistory 表示「歷史」裡有東西可看
+ *   ?all=1          歷史：全部，一次 50 筆；還有更早的就回 older（日期）
+ *   ?all=1&until=…  歷史的下一頁：把上一頁的 older 帶回來（含那一天）
  * 其他身分回空的清單（管理員也會通過 requireRole，但他沒有家長）。
  */
 const getMessagesForChild = async (req, res) => {
   try {
     if (req.user.role !== ROLES.STUDENT) return res.status(200).json({ success: true, days: MESSAGE_DAYS, messages: [] });
-    const since = daysAgo(MESSAGE_DAYS - 1);
     // 跟家長的 child-status 同一個索引（studentId + date desc）
-    const snap = await db.collection(COL.parentSignIns)
+    let query = db.collection(COL.parentSignIns)
       .where('studentId', '==', req.user.uid)
-      .orderBy('date', 'desc')
-      .limit(MESSAGE_DAYS * 2)
-      .get();
-    const messages = snap.docs.map((d) => d.data())
-      .filter((x) => x.visibleToChild === true && x.date >= since && x.comment)
-      .map((x) => ({ date: x.date, parentName: x.parentName || '', comment: x.comment }));
-    return res.status(200).json({ success: true, days: MESSAGE_DAYS, today: today(), messages });
+      .orderBy('date', 'desc');
+
+    if (req.query.all === '1') {
+      if (req.query.until !== undefined) {
+        if (!isYmd(req.query.until)) return bad(res, 400, '日期格式不正確');
+        query = query.where('date', '<=', req.query.until);
+      }
+      const docs = (await query.limit(MESSAGE_PAGE).get()).docs.map((d) => d.data());
+      // 整頁都滿，可能還有更早的：最後那一天留到下一頁，同一天有兩筆（換過家長）才不會漏掉一筆
+      const older = docs.length === MESSAGE_PAGE ? docs[docs.length - 1].date : null;
+      const messages = docs.filter((x) => childCanSee(x) && (!older || x.date > older)).map(messageForChild);
+      return res.status(200).json({ success: true, today: today(), messages, older });
+    }
+
+    const since = daysAgo(MESSAGE_DAYS - 1);
+    const seen = (await query.limit(MESSAGE_DAYS * 2).get()).docs.map((d) => d.data()).filter(childCanSee);
+    return res.status(200).json({
+      success: true, days: MESSAGE_DAYS, today: today(),
+      messages: seen.filter((x) => x.date >= since).map(messageForChild),
+      hasHistory: seen.length > 0,
+    });
   } catch (error) {
     console.error('取得家長的話失敗:', error);
     return bad(res, 500, '取得家長的話失敗');

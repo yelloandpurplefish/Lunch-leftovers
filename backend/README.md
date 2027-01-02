@@ -119,7 +119,7 @@ backend/
 ### 使用者相關
 
 - `GET /api/user/profile` - 自己的資料（唯讀）
-- `GET /api/user/parent-messages` - 學生：家長最近 7 天簽到時寫給我的話（首頁「家長的話」）
+- `GET /api/user/parent-messages` - 學生：家長最近 7 天簽到時寫給我的話（首頁「家長的話」）；`?all=1` 回全部（一次 50 筆，還有更早的就帶 `&until=<older>` 再問）
 - `GET /api/menu/serving-sheet` - 打菜志工表：本班今天每位同學每道菜打多少、各體位人數、全班合計（本班午餐長、導師；管理員用 `classId` 指定）
 - `GET /api/admin/export/serving?date=&range=day|week` - 打菜志工表 Excel（管理員；逐人列出，一週時一天一張工作表）
 - `GET /api/task/survey-today` - 學生：今天的菜色問卷交了沒（每日任務完成提示用）

@@ -15,6 +15,8 @@
  *      同帳號、不分 IP  ACCOUNT_FAIL_MAX（預設 30）  換 IP 也擋得住，猜一個人的密碼
  *    帳號取的是被猜的那個：登入是 account，家長註冊／驗證孩子是 studentAccount——
  *    用註冊頁猜孩子的密碼，跟直接登入共用同一份額度。
+ *    要看哪個欄位由路由指定（routes/auth.js），不從請求內容猜：以前是「有 studentAccount 就用它」，
+ *    登入時多帶一個假的 studentAccount，計次就會記到別的名字上，等於沒有鎖定。
  *    沒有「同 IP 不分帳號」的上限：學校共用一個 IP，那會讓一個學生故意輸錯就鎖住全校。
  *  · 家長註冊沒有另外依 IP 限量：每建一個家長帳號都要先通過一位學生的帳密，
  *    而一位學生只能綁一位家長，大量註冊本來就做不到；限量反而會在家長日
@@ -68,10 +70,9 @@ function markCredentialFailure(res) {
   if (res.req) securityEvent('credential_failure', res.req, { account: targetAccount(res.req) || null });
 }
 
-/** 這次請求在猜哪個帳號的密碼。 */
+/** 這次請求在猜哪個帳號的密碼（由 createCredentialGuard 依路由記下來的）。 */
 function targetAccount(req) {
-  const body = req.body || {};
-  return String(body.studentAccount || body.account || body.email || '').trim().toLowerCase().slice(0, 128);
+  return req.credentialTarget || '';
 }
 
 function credentialLimiter({ max, key, message }) {
@@ -93,7 +94,28 @@ function credentialLimiter({ max, key, message }) {
   });
 }
 
-/** 掛在登入、家長註冊、驗證孩子帳密上（三者共用同一份額度）。 */
+/**
+ * 帳密鎖定，掛在登入、家長註冊、驗證孩子帳密三條路由上（同一組計數器，共用同一份額度）。
+ *
+ * 用法：const guard = createCredentialGuard(); router.post('/login', guard((body) => body.account), login)
+ * 一定要掛在路由本身，不要用 app.use('/api/auth/login') 另外比對網址：
+ * 網址多一條斜線（/api/auth//login）照樣進得了登入，卻不會經過另外比對的那一層。
+ *
+ * @param pick 從請求內容取出「被猜的帳號」，要跟 controller 實際拿去查的欄位一樣
+ */
+function createCredentialGuard() {
+  const limiters = createCredentialLimiters();
+  return (pick) => [
+    (req, res, next) => {
+      const account = pick(req.body || {});
+      // 跟登入查帳號時同一套寫法（去頭尾空白、不分大小寫），大小寫不同才不會各算各的
+      req.credentialTarget = String(account == null ? '' : account).trim().toLowerCase().slice(0, 128);
+      next();
+    },
+    ...limiters,
+  ];
+}
+
 function createCredentialLimiters() {
   return [
     credentialLimiter({
@@ -121,12 +143,7 @@ function createReauthLimiter() {
   });
 }
 
-/** 舊名稱：只掛在登入上的那一個（測試會用到）。 */
-function createLoginLimiter() {
-  return createCredentialLimiters()[0];
-}
-
 module.exports = {
-  createApiLimiter, createCredentialLimiters, createLoginLimiter, createReauthLimiter,
+  createApiLimiter, createCredentialGuard, createReauthLimiter,
   markCredentialFailure, apiKey, WINDOW_MS,
 };

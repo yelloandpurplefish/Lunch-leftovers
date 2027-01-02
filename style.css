@@ -3623,6 +3623,28 @@ html{
 .balance-value.parent{ color:#1565c0; }
 .plate-who{ margin-left:4px; font-size:16px; color:var(--muted); font-weight:normal; }
 .bmi-range{ white-space:nowrap; }
+/* 建議攝取下面的 BMI 公式與「12 歲 BMI 標準表」 */
+.bmi-formula{
+    margin:10px 0 0; padding:8px 12px;
+    border-radius:8px; background:var(--brand-soft); color:var(--ink);
+    font-size:14px; line-height:1.6; text-align:left;
+}
+.bmi-formula strong{ display:block; color:var(--brand); }
+.bmi-formula sup{ line-height:0; }
+.bmi-table-link{
+    margin:8px 0 0; padding:8px 14px;
+    border:1px solid var(--brand); border-radius:999px;
+    background:#fff; color:var(--brand); font-size:14px; font-weight:bold;
+}
+.bmi-table-link:hover{ background:var(--brand-soft); }
+.about-prompt .bmi-table-card{ width:min(100%, 480px); max-height:100%; overflow-y:auto; }
+.bmi-table-card p{ text-align:left; }
+.bmi-table-card .field-hint a{ color:var(--brand); }
+.bmi-ref{ width:100%; margin:12px 0 8px; border-collapse:collapse; font-size:15px; }
+.bmi-ref th, .bmi-ref td{ padding:8px 6px; border:1px solid var(--line); text-align:center; line-height:1.5; }
+.bmi-ref thead th{ background:var(--brand-soft); color:var(--brand); }
+.bmi-ref th, .bmi-ref td{ white-space:nowrap; font-variant-numeric:tabular-nums; }
+@media (max-width:380px){ .bmi-ref{ font-size:13px; } .bmi-ref th, .bmi-ref td{ padding:8px 3px; } }
 .balance-value.rank small{ font-size:20px; color:var(--muted); margin-left:2px; }
 @media (max-width:600px){
     .balance-row{ gap:6px 22px; }
@@ -3640,6 +3662,18 @@ html{
     background:var(--soft);
 }
 .trend-today:empty{ display:none; }
+/* 碳排量換算種幾棵樹 */
+.tree-box{
+    margin:0 0 14px; padding:12px 16px;
+    border:2px solid #a5d6a7; border-radius:var(--radius-sm); background:#f1f8e9;
+    text-align:left;
+}
+.tree-box:empty{ display:none; }
+.tree-head{ font-weight:bold; color:var(--brand); }
+.tree-box p{ margin:4px 0 0; }
+.tree-main{ font-size:18px; color:var(--ink); }
+.tree-main strong{ font-size:30px; color:var(--brand); font-variant-numeric:tabular-nums; }
+.tree-note{ font-size:14px; line-height:1.6; color:var(--ink); }
 .trend-today.good{ border-color:#43a047; background:#edf7ee; }
 .trend-today.bad{ border-color:#e53935; background:#fdeeee; }
 .tt-head{ font-size:14px; font-weight:bold; color:var(--muted); }
@@ -4130,17 +4164,27 @@ html{
 @media (max-height:480px) and (orientation:landscape){
     .bottom-nav .nav-link{ font-size:11px; padding:4px 8px; }
 }
+/* 大字＋琥珀色底：跟綠色的「登入」分得開，一眼看得到（2027-01-02 加大加底色） */
 .about-entry{
     display:inline-block;
-    margin-top:18px;
-    padding:8px 16px;
+    max-width:100%;
+    margin-top:22px;
+    padding:15px 28px;
+    border:2px solid #f59f00;
     border-radius:999px;
-    background:rgba(255,255,255,.75);
-    color:var(--brand);
-    font-size:15px;
+    background:#ffc93c;
+    color:#3b2a00;
+    font-size:20px;
+    font-weight:bold;
+    line-height:1.4;
+    word-break:keep-all;             /* 最窄的手機放不下一行時，在「：」後面換行 */
+    overflow-wrap:anywhere;
+    text-align:center;
     text-decoration:none;
+    box-shadow:0 4px 14px rgba(150,100,0,.28);
 }
-.about-entry:hover{ background:var(--brand-soft); text-decoration:underline; }
+.about-entry:hover{ background:#ffbf1f; text-decoration:underline; }
+@media (max-width:480px){ .about-entry{ padding:14px 20px; font-size:18px; } }
 
 /* ── 還沒看過的公告：進網站時全螢幕跳出來 ─────────────────────────
    比公告面板（.drawer 1200）高、比提示（.toast 1300）與開場影片低。
@@ -4443,7 +4487,9 @@ body.about-prompt-open{ overflow:hidden; }
 
 /* ===== 家長的話（學生首頁）：家長簽到時寫給孩子的話 ===== */
 .task.parent-msg{ text-align:left; }
-.task.parent-msg h2{ margin-bottom:12px; }
+.parent-msg-head{ display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; }
+.parent-msg-head h2{ margin:0; }
+.parent-msg-head button{ flex:none; }
 .parent-msg-list{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px; }
 .parent-msg-list li{
     padding:12px 14px;
@@ -4454,6 +4500,11 @@ body.about-prompt-open{ overflow:hidden; }
 .parent-msg-list li.is-today{ background:#fff8e1; border-color:#ffe082; }
 .parent-msg-text{ margin:0; font-size:16px; line-height:1.7; color:var(--ink); overflow-wrap:anywhere; }
 .parent-msg-meta{ margin:4px 0 0; font-size:13px; color:var(--muted); }
+/* 歷史：清單自己捲動，標題和「關閉」一直看得到 */
+.about-prompt .parent-history-card{ width:min(100%, 520px); max-height:100%; display:flex; flex-direction:column; }
+.parent-history-list{ flex:1 1 auto; min-height:0; margin-top:8px; overflow-y:auto; text-align:left; }
+.parent-history-card .parent-msg-text{ margin:0; font-size:16px; }
+.parent-history-card .parent-msg-meta{ margin:4px 0 0; font-size:13px; }
 
 /* ===== 打菜志工表（午餐長專區、導師頁面）：重點是匙數 ===== */
 .serving-sheet{ text-align:left; }
@@ -4510,6 +4561,8 @@ body.about-prompt-open{ overflow:hidden; }
 .serving-legend .serving-less{ color:#b45309; font-weight:bold; }
 
 /* 關於我們：午餐長的任務、餐盤四級的 ESG 幣 */
+.about-ref{ display:block; margin-top:4px; font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
+.about-ref a{ color:var(--brand); }
 .about-roles .about-duties{ margin:2px 0 0; padding-left:1.3em; list-style:disc; }
 .about-roles .about-duties li{ font-size:15px; line-height:1.7; }
 .about-tiers{ list-style:none; margin:0; padding:0; display:grid; gap:6px; }

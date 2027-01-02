@@ -268,10 +268,10 @@ function clearUserContent() {
     const ids = ['plateResult', 'plateRecent', 'plateTiers', 'classPlateList', 'classPlateSummary',
         'childStatus', 'weighQueue', 'lotteryStatus', 'lotteryResult', 'lotteryPrizeList', 'lotteryWheel',
         'myDonations', 'donateResult', 'donateConfirm',
-        'heroBoardList', 'heroMine', 'classBoardList', 'classMine', 'trendToday', 'carbonToday', 'leftoverBars', 'leftoverLine',
+        'heroBoardList', 'heroMine', 'classBoardList', 'classMine', 'trendToday', 'carbonToday', 'carbonTree', 'leftoverBars', 'leftoverLine',
         'carbonBars', 'carbonLine', 'cleanBars', 'cleanLine', 'plateCleanYday', 'shopList', 'menuToday', 'intakePanel',
         'surveyDisplay', 'parentSignInResult', 'techDeviceList', 'techHealth', 'lastRefreshed',
-        'parentMsgList', 'leaderServingSheet', 'teacherServingSheet'];
+        'parentMsgList', 'parentHistoryList', 'leaderServingSheet', 'teacherServingSheet'];
     ids.forEach((id) => {
         const el = document.getElementById(id);
         if (el) el.textContent = '';
@@ -294,6 +294,9 @@ function clearUserContent() {
     if (drawer) drawer.classList.add('hidden');
     hideNoticePopup();
     dismissAboutPrompt();
+    closeBmiTable();
+    lastIntake = null;
+    closeParentHistory();
     const parentMsg = document.getElementById('parentMsgCard');
     if (parentMsg) parentMsg.classList.add('hidden');
     ['noticePopupList', 'noticePopupCount'].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ''; });
@@ -774,9 +777,17 @@ function servingHint(data) {
 /** 體位 → 顏色語意。過輕與過重都是「要注意」，不分好壞。 */
 const INTAKE_CLASS = { 過輕: 'low', 正常: 'ok', 過重: 'high' };
 
+/** BMI 公式與「12 歲標準表」的連結：每種身分的建議攝取下面都有。 */
+const bmiFormula = html`<p class="bmi-formula"><strong>BMI 公式</strong><span>BMI ＝ 體重（公斤）÷ 身高（公尺）<sup>2</sup></span></p>`;
+const bmiTableLink = html`<button type="button" class="bmi-table-link" data-action="openBmiTable">📋 看 12 歲 BMI 標準表</button>`;
+
+/** 最近一次的建議攝取（後端給的），開標準表時用。 */
+let lastIntake = null;
+
 function renderIntake(intake) {
     const box = document.getElementById('intakePanel');
     if (!box) return;
+    lastIntake = intake;
 
     // 沒有個人體位時仍顯示基準值，但要說清楚這不是個人化的建議
     if (!intake.category || intake.kcal == null) {
@@ -788,7 +799,7 @@ function renderIntake(intake) {
 
         setHtml(box, html`${(intake.normalKcal != null ? html`<p class="intake-kcal"><span class="intake-n">${intake.normalKcal}</span>
                  <span class="intake-unit">kcal</span></p>
-               <p class="intake-cat">全校基準</p>` : '')}<p class="field-hint">${why}</p>`);
+               <p class="intake-cat">全校基準</p>` : '')}<p class="field-hint">${why}</p>${bmiFormula}${bmiTableLink}`);
         return;
     }
 
@@ -809,8 +820,76 @@ function renderIntake(intake) {
             ${who} BMI ${intake.bmi}
             ${Array.isArray(intake.cutoffs) ? html`<span class="bmi-range">（正常範圍 ${intake.cutoffs[0]}–${intake.cutoffs[1]}）</span>` : ''}
         </p>
-        <p class="field-hint">這是<strong>一餐</strong>的建議量，不是一整天。</p>`);
+        <p class="field-hint">這是<strong>一餐</strong>的建議量，不是一整天。</p>
+        ${bmiFormula}${bmiTableLink}`);
 }
+
+// ── 12 歲 BMI 標準表（從「建議攝取」打開）──
+// 界線由後端給（backend/lib/bmi.js 的 TABLE）。表列的是 12 歲，判定則依每個人自己的年齡與性別，
+// 所以下面一定寫出「系統實際用的是哪一列」，免得拿 12 歲的數字去對 10 歲的孩子。
+
+let bmiTableReturnFocus = null;
+const bmiTableOpen = () => { const p = document.getElementById('bmiTable'); return Boolean(p && !p.classList.contains('hidden')); };
+const bmiNormalText = ([low, high]) => `${low}–${high}`;
+
+function openBmiTable() {
+    const box = document.getElementById('bmiTable');
+    const body = document.getElementById('bmiTableBody');
+    const intake = lastIntake;
+    if (!box || !body || !intake || !intake.reference) return;
+    const ref = intake.reference;
+    const row = (name, cut) => html`<tr><th scope="row">${name}</th><td>未滿 ${cut[0]}</td><td>${bmiNormalText(cut)}</td><td>${cut[1]} 以上</td></tr>`;
+
+    const who = intake.forName || '你';
+    let mine = html`系統判定每位學生的體位時，用的是名冊上自己的年齡和性別，不是一律用 ${ref.age} 歲。`;
+    if (Array.isArray(intake.cutoffs) && intake.source === 'table') {
+        const sex = intake.gender === 'female' ? '女生' : '男生';
+        mine = intake.age === ref.age
+            ? html`${who}在名冊上是 <strong>${intake.age} 歲${sex}</strong>，用的就是這張表。`
+            : html`${who}在名冊上是 <strong>${intake.age} 歲${sex}</strong>，系統用的是 ${intake.age} 歲的標準：正常範圍 <strong>${bmiNormalText(intake.cutoffs)}</strong>。`;
+    } else if (Array.isArray(intake.cutoffs)) {
+        mine = html`名冊上查不到${who}的年齡或性別，系統先用全校共用的界線：正常範圍 <strong>${bmiNormalText(intake.cutoffs)}</strong>。`;
+    }
+    const kcal = intake.normalKcal != null
+        ? html`<p>建議攝取（一餐）：正常 ${intake.normalKcal} kcal${intake.adjustKcal ? `，過重少 ${intake.adjustKcal}、過輕多 ${intake.adjustKcal}` : ''}。</p>` : '';
+
+    setHtml(body, html`${bmiFormula}
+        <table class="bmi-ref"><thead><tr><th scope="col">${ref.age} 歲</th><th scope="col">過輕</th><th scope="col">正常</th><th scope="col">過重</th></tr></thead>
+            <tbody>${row('男生', ref.male)}${row('女生', ref.female)}</tbody></table>
+        <p>${mine}</p>${kcal}`);
+    bmiTableReturnFocus = document.activeElement;
+    box.classList.remove('hidden');
+    document.body.classList.add('about-prompt-open');
+    const close = document.getElementById('bmiTableClose');
+    if (close) close.focus({ preventScroll: true });   // 小螢幕上內容比較長，要從標題看起
+    box.querySelector('.bmi-table-card').scrollTop = 0;
+}
+
+function closeBmiTable() {
+    if (!bmiTableOpen()) return;
+    document.getElementById('bmiTable').classList.add('hidden');
+    document.body.classList.remove('about-prompt-open');
+    const back = bmiTableReturnFocus;
+    bmiTableReturnFocus = null;
+    if (back && typeof back.focus === 'function' && document.contains(back)) back.focus();
+}
+
+/** 小視窗開著的時候：Esc 關閉；Tab（Shift+Tab 往回）只在視窗裡的連結與按鈕之間切換。 */
+function dialogKeys(e, stopIds, close) {
+    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (e.key !== 'Tab') return;
+    const stops = stopIds.map((id) => document.getElementById(id)).filter((el) => el && !el.disabled && !el.classList.contains('hidden'));
+    if (!stops.length) return;
+    e.preventDefault();
+    const at = stops.indexOf(document.activeElement);
+    const next = e.shiftKey ? (at <= 0 ? stops.length - 1 : at - 1) : (at + 1) % stops.length;
+    stops[next].focus();
+}
+
+document.addEventListener('keydown', (e) => {
+    if (bmiTableOpen()) dialogKeys(e, ['bmiTableSource', 'bmiTableClose'], closeBmiTable);
+    else if (parentHistoryOpen()) dialogKeys(e, ['parentHistoryList', 'parentHistoryOlder', 'parentHistoryClose'], closeParentHistory);
+});
 
 // 獲取有效的 JWT Token
 function getValidIdToken() {
@@ -3091,7 +3170,7 @@ async function loadSurveyToday() {
 }
 
 // ============================================================
-// 家長的話（學生首頁）：家長簽到時寫給孩子的話，最近 7 天、最多 3 則
+// 家長的話（學生首頁）：家長簽到時寫給孩子的話，最近 7 天、最多 3 則；全部的在右上角「歷史」
 // ============================================================
 // 只在整頁更新時載入（登入、⟳、隔很久切回來），不放進每 60 秒的更新：全校學生每分鐘都讀一次太多了。
 
@@ -3108,15 +3187,84 @@ async function loadParentMessages() {
         d = await apiRequest('/user/parent-messages', 'GET');
     } catch (error) { return; }         // 拿不到就維持原樣，下次更新再試
     const msgs = (d && d.success && Array.isArray(d.messages)) ? d.messages : [];
-    if (!msgs.length) { hide(); return; }
+    if (!msgs.length && !(d && d.hasHistory)) { hide(); return; }
     const today = d.today || todayKey();
     const when = (date) => (date === today ? '今天' : `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`);
-    setHtml(list, html`<ul class="parent-msg-list">${html.join(msgs.slice(0, PARENT_MSG_SHOWN).map((m) => html`
+    setHtml(list, msgs.length
+        ? html`<ul class="parent-msg-list">${html.join(msgs.slice(0, PARENT_MSG_SHOWN).map((m) => parentMsgItem(m, today, when)))}</ul>`
+        : html`<p class="field-hint">最近 7 天沒有新的留言，以前的在「歷史」裡。</p>`);
+    card.classList.remove('hidden');
+}
+
+function parentMsgItem(m, today, when) {
+    return html`
         <li class="${m.date === today ? 'is-today' : ''}">
             <p class="parent-msg-text">${m.comment}</p>
             <p class="parent-msg-meta">${when(m.date)}${m.parentName ? `・${m.parentName}` : ''}</p>
-        </li>`))}</ul>`);
-    card.classList.remove('hidden');
+        </li>`;
+}
+
+// ── 歷史：所有家長的話。打開時才讀，一次 50 筆，再往前按「看更早的」──
+
+let parentHistory = { run: 0, items: [], older: null };
+let parentHistoryReturnFocus = null;
+const parentHistoryOpen = () => { const p = document.getElementById('parentHistory'); return Boolean(p && !p.classList.contains('hidden')); };
+
+function openParentHistory() {
+    const box = document.getElementById('parentHistory');
+    if (!box || !currentUser || currentUser.role !== 'student') return;
+    parentHistoryReturnFocus = document.activeElement;
+    parentHistory = { run: parentHistory.run + 1, items: [], older: null };
+    setHtml(document.getElementById('parentHistoryList'), html`<p class="field-hint">載入中…</p>`);
+    document.getElementById('parentHistoryOlder').classList.add('hidden');
+    box.classList.remove('hidden');
+    document.body.classList.add('about-prompt-open');
+    document.getElementById('parentHistoryClose').focus({ preventScroll: true });
+    return loadParentHistory();
+}
+
+/** 讀下一頁並接在後面。關掉或登出後才回來的結果不採用（run 不一樣）。 */
+async function loadParentHistory() {
+    const list = document.getElementById('parentHistoryList');
+    const more = document.getElementById('parentHistoryOlder');
+    const run = parentHistory.run;
+    more.disabled = true;
+    let d = null;
+    try {
+        d = await apiRequest(`/user/parent-messages?all=1${parentHistory.older ? `&until=${encodeURIComponent(parentHistory.older)}` : ''}`, 'GET');
+    } catch (error) { /* 下面統一處理 */ }
+    if (run !== parentHistory.run) return;
+    more.disabled = false;
+    if (!d || !d.success) {
+        if (!parentHistory.items.length) setHtml(list, html`<p class="field-hint">載入失敗，請關掉後再試一次</p>`);
+        else toast('載入失敗，請再按一次「看更早的」', false);
+        return;
+    }
+    const firstNew = parentHistory.items.length;
+    parentHistory.items = parentHistory.items.concat(d.messages);
+    parentHistory.older = d.older || null;
+    const today = d.today || todayKey();
+    const when = (date) => `${date.replace(/-/g, '/')}（${'日一二三四五六'[new Date(`${date}T00:00:00`).getDay()]}）${date === today ? '今天' : ''}`;
+    setHtml(list, parentHistory.items.length
+        ? html`<ul class="parent-msg-list">${html.join(parentHistory.items.map((m) => parentMsgItem(m, today, when)))}</ul>`
+        : html`<p class="field-hint">還沒有留言</p>`);
+    more.classList.toggle('hidden', !parentHistory.older);
+    if (!firstNew) { list.scrollTop = 0; return; }
+    // 按「看更早的」之後停在新接上的第一則；按鈕不見了就把焦點交給清單，鍵盤才接得下去
+    const first = list.querySelectorAll('li')[firstNew];
+    if (first) list.scrollTop = first.offsetTop - list.offsetTop;
+    if (!parentHistory.older) list.focus({ preventScroll: true });
+}
+
+function closeParentHistory() {
+    parentHistory = { run: parentHistory.run + 1, items: [], older: null };
+    if (!parentHistoryOpen()) return;
+    document.getElementById('parentHistory').classList.add('hidden');
+    document.getElementById('parentHistoryList').textContent = '';
+    document.body.classList.remove('about-prompt-open');
+    const back = parentHistoryReturnFocus;
+    parentHistoryReturnFocus = null;
+    if (back && typeof back.focus === 'function' && document.contains(back)) back.focus();
 }
 
 // ============================================================
@@ -3671,6 +3819,7 @@ async function renderStatSection(section) {
         setHtml(bars, html`<p>${data.message || '載入失敗'}</p>`);
         if (line) line.textContent = '';
         renderTodayCompare(section, null);
+        renderCarbonTree(section);
         return;
     }
     if (data.grades) fillStatGrades(data.grades, data.grade);
@@ -3680,6 +3829,7 @@ async function renderStatSection(section) {
         setHtml(bars, html`<p>這個年級還沒有班級</p>`);
         if (line) line.textContent = '';
         renderTodayCompare(section, null);
+        renderCarbonTree(section);
         return;
     }
     // 預設選自己的班；換了年級、原本選的班不在這個年級就回到預設
@@ -3692,6 +3842,50 @@ function drawStatSection(section) {
     renderStatBars(section);
     renderStatLine(section);
     renderSelectedToday(section);
+    renderCarbonTree(section);
+}
+
+/**
+ * 碳排量換算種幾棵樹：選到的班（或整個年級）全班剩食的碳排 ÷ 每棵樹 11 kg CO₂e。
+ * 用全班合計而不是人均：一個人一餐只有幾百公克，換成樹幾乎是 0。
+ * 大字是選到的期間（近 7／30 天）合計，下面附今天的；沒有紀錄的日子不算。
+ */
+function renderCarbonTree(section) {
+    if (section !== 'carbon') return;
+    const box = document.getElementById('carbonTree');
+    if (!box) return;
+    const st = statState.sections.carbon;
+    const data = st.data;
+    const rows = !data ? [] : st.selected === STAT_AVG ? data.classes : data.classes.filter((c) => c.classId === st.selected);
+    if (!rows.length) { box.textContent = ''; return; }
+
+    const perG = Number(data.co2ePerGram) || 2.06;
+    const perTree = Number(data.treeKgCo2e) || 11;
+    const sum = (pick) => { const vs = rows.map(pick).filter((v) => v !== null && v !== undefined); return vs.length ? vs.reduce((a, b) => a + b, 0) : null; };
+    const toKg = (g) => (g * perG) / 1000;
+    const kgText = (kg) => `${kg < 1 ? Math.round(kg * 100) / 100 : Math.round(kg * 10) / 10} kg CO₂e`;
+    const treeText = (kg) => {
+        const n = Math.round((kg / perTree) * 10) / 10;
+        return kg === 0 ? '0' : n < 0.1 ? '不到 0.1' : `約 ${n}`;
+    };
+
+    const who = st.selected === STAT_AVG ? `${data.gradeLabel}各班合計` : `${rows[0].classLabel}全班`;
+    const span = data.range === '30d' ? '近 30 天' : '近 7 天';
+    const total = sum((c) => c.leftover.totalG);
+    const today = sum((c) => c.today.leftoverG);
+    const head = html`<div class="tree-head">🌳 碳排量換算種幾棵樹？</div>`;
+    if (total === null) {
+        setHtml(box, html`${head}<p class="tree-note">${who}${span}還沒有剩食紀錄，有紀錄就會換算。</p>`);
+        return;
+    }
+    const kg = toKg(total);
+    setHtml(box, html`${head}
+        <p class="tree-main"><strong>${treeText(kg)}</strong> 棵樹</p>
+        <p class="tree-note">${kg === 0
+            ? `${who}${span}全部吃光，剩食的碳排是 0！`
+            : `${who}${span}的剩食共排出 ${kgText(kg)}，要種這麼多樹才能吸收。`}</p>
+        ${today === null ? '' : html`<p class="tree-note">只看今天：${treeText(toKg(today))} 棵（${kgText(toKg(today))}）</p>`}
+        <p class="field-hint">剩食公斤數 × ${perG} ÷ ${perTree}：每棵樹以 ${perTree} kg CO₂e 換算。</p>`);
 }
 
 /** 全校上學期平均（剩餘量或碳排量）；光盤率沒有基準。 */
@@ -3889,7 +4083,7 @@ function renderSelectedToday(section) {
 /**
  * 今日剩餘量／碳排量：今日、上一次（通常是昨天）、全校上學期平均畫成同一把尺的三條橫條。
  * 比上一次少 → 綠框，多 → 紅框；下面一句話跟上學期平均比（少了多少，就是減了多少碳）。
- * 人均只算已經記錄的班。碳排量＝人均剩食 × 2.5。
+ * 人均只算已經記錄的班。碳排量＝人均剩食 × 2.06（後端 STATS.co2ePerGram）。
  */
 function renderTodayCompare(section, t, label, isAverage, data) {
     const box = document.getElementById(section === 'carbon' ? 'carbonToday' : 'trendToday');
@@ -3897,7 +4091,7 @@ function renderTodayCompare(section, t, label, isAverage, data) {
     box.className = 'trend-today';
     if (!t) { box.textContent = ''; return; }
     const carbon = section === 'carbon';
-    const k = carbon ? Number(data.co2ePerGram) || 2.5 : 1;
+    const k = carbon ? Number(data.co2ePerGram) || 2.06 : 1;
     const unit = carbon ? 'g CO₂e' : 'g';
     const r1 = (v) => Math.round(v * 10) / 10;
     const val = (g) => (g === null || g === undefined ? null : r1(g * k));
@@ -3944,7 +4138,7 @@ function renderTodayCompare(section, t, label, isAverage, data) {
     let goal = '';
     if (bench !== null) {
         const diff = r1(today - bench);
-        const co2 = r1(Math.abs(diff) * (carbon ? 1 : Number(data.co2ePerGram) || 2.5));
+        const co2 = r1(Math.abs(diff) * (carbon ? 1 : Number(data.co2ePerGram) || 2.06));
         if (diff < 0) {
             goal = carbon
                 ? html`<p class="tt-goal good">🌍 比上學期全校平均少排 <strong>${-diff} g CO₂e</strong>，這就是今天每人的減碳量！</p>`
@@ -4217,6 +4411,11 @@ const ACTION_HANDLERS = {
     closeNotices: () => closeNotices(),
     dismissNoticePopup: () => dismissNoticePopup(),
     dismissAboutPrompt: () => dismissAboutPrompt(),
+    openBmiTable: () => openBmiTable(),
+    closeBmiTable: () => closeBmiTable(),
+    openParentHistory: () => openParentHistory(),
+    olderParentHistory: () => loadParentHistory(),
+    closeParentHistory: () => closeParentHistory(),
     submitReport: () => submitReport(),
     saveLotteryState: () => saveLotteryState(),
     // 個人英雄榜、班際排行

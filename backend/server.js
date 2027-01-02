@@ -34,7 +34,7 @@ const noticeRoutes = require('./routes/notice');
 // 資料庫初始化
 const { initializeDatabase } = require('./config/seed');
 const { checkIndexesOnStartup } = require('./lib/indexCheck');
-const { createApiLimiter, createCredentialLimiters } = require('./lib/rateLimit');
+const { createApiLimiter } = require('./lib/rateLimit');
 const { debugRoutesEnabled, parseTrustProxy } = require('./lib/runtimeFlags');
 const { startSelfPing } = require('./lib/selfPing');
 
@@ -134,11 +134,7 @@ app.use((req, res, next) => {
 
 // API 速率限制：登入後以使用者計次，未登入以 IP 計次（細節見 lib/rateLimit.js）
 app.use('/api/', createApiLimiter());
-// 帳密錯誤另外依帳號計次。登入、家長註冊、驗證孩子帳密共用同一組計數器
-// （同一個實例掛在三條路由上），從註冊頁猜孩子的密碼也會被擋。
-const credentialLimiters = createCredentialLimiters();
-['/api/auth/login', '/api/auth/register', '/api/auth/verify-student']
-  .forEach((p) => app.use(p, ...credentialLimiters));
+// 帳密錯誤另外依帳號計次，掛在 routes/auth.js 的路由上（不在這裡比對網址，理由見 lib/rateLimit.js）
 
 // API 路由
 app.use('/api/auth', authRoutes);

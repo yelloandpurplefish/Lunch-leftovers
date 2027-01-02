@@ -12,7 +12,7 @@ const { db } = require('../config/firebase');
 const { COL, MENU_SLOTS, SLOT_LABEL, ROLES } = require('../config/schema');
 const { today, isYmd } = require('../lib/dates');
 const { getSettings } = require('../lib/settings');
-const { intakeAdvice, UNDERWEIGHT, NORMAL, OVERWEIGHT } = require('../lib/bmi');
+const { intakeAdvice, referenceTable, UNDERWEIGHT, NORMAL, OVERWEIGHT } = require('../lib/bmi');
 const { servingPlan, studentServing, NO_DATA } = require('../lib/serving');
 const { getDayMenu } = require('../lib/dailyMenu');
 const { boundStudentOf, classLabel } = require('../lib/roster');
@@ -74,6 +74,7 @@ async function adviceFor(req) {
   const base = {
     normalKcal: Number(intake.normalKcal) || null,
     adjustKcal: Number(intake.adjustKcal) || 0,
+    reference: referenceTable(),         // 「12 歲 BMI 標準表」要顯示的界線
   };
   const none = (source) => ({ ...base, bmi: null, category: null, kcal: null, source });
 

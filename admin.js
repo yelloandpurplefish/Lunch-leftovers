@@ -419,7 +419,7 @@ function renderClassDetail(d) {
                     <label>帳號 <input type="text" id="addStudentAccount" placeholder="例如 stu302-05"></label>
                     <label>姓名 <input type="text" id="addStudentName"></label>
                     <label>座號 <input type="text" id="addStudentSeat" placeholder="05"></label>
-                    <label>初始密碼 <input type="text" id="addStudentPassword" placeholder="預設跟帳號一樣" autocomplete="off" maxlength="64"></label>
+                    <label>初始密碼 <input type="text" id="addStudentPassword" placeholder="必填" autocomplete="off" maxlength="64"></label>
                     <button data-action="addStudentToClass">建立</button>
                 </div>
             </details>
@@ -847,7 +847,7 @@ function renderUserDrawer(d) {
                 <button class="small" data-action="saveUserBasics">儲存</button>
             </div>
             <div class="inline-form">
-                <label class="grow">新密碼 <input type="text" id="editUserPassword" placeholder="${u.role === 'student' ? '例如跟帳號一樣，登入後要改' : '至少 8 個字元，登入後要改'}" autocomplete="off" maxlength="64"></label>
+                <label class="grow">新密碼 <input type="text" id="editUserPassword" placeholder="${u.role === 'student' ? '輸入新密碼' : '至少 8 個字元'}" autocomplete="off" maxlength="64"></label>
                 <button class="secondary-btn small" data-action="resetUserPassword">重設密碼</button>
             </div>
             <p class="field-hint">${passwordStatus(d.password)}</p>
@@ -889,7 +889,7 @@ function passwordStatus(p) {
 
 async function resetUserPassword() {
     const password = $id('editUserPassword').value || '';
-    // 規則看身分（學生可以用跟帳號一樣的初始密碼），由後端檢查
+    // 規則看身分，由後端檢查
     if (!password) return notify('請輸入新密碼', false);
     if (await adminCall('PATCH', drawerUrl(), { password })) {
         $id('editUserPassword').value = '';

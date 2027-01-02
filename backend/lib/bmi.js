@@ -40,6 +40,10 @@ const TABLE = {
   18: { male: [18.5, 24], female: [18.5, 24] },
 };
 
+/** 畫面上「12 歲 BMI 標準表」列的是哪一歲（只供查看；判定仍依每個人自己的年齡）。 */
+const REFERENCE_AGE = 12;
+const referenceTable = () => ({ age: REFERENCE_AGE, ...TABLE[REFERENCE_AGE] });
+
 const UNDERWEIGHT = '過輕';
 const NORMAL = '正常';
 const OVERWEIGHT = '過重';
@@ -160,6 +164,7 @@ function intakeAdvice({ bmi, heightCm, weightKg, age, gender }, settings) {
 
 module.exports = {
   TABLE,
+  referenceTable,
   UNDERWEIGHT,
   NORMAL,
   OVERWEIGHT,

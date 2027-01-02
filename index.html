@@ -63,7 +63,7 @@
                 <div class="form-group">
                     <label for="loginPassword">密碼：</label>
                     <div class="pw-wrap">
-                        <input type="password" id="loginPassword" placeholder="第一次登入跟帳號一樣"
+                        <input type="password" id="loginPassword" placeholder="請輸入密碼"
                                autocomplete="current-password" maxlength="64">
                         <button type="button" class="pw-toggle" data-action="togglePassword"
                                 data-target="loginPassword" id="loginPasswordToggle" aria-label="顯示密碼">👁</button>
@@ -72,13 +72,12 @@
                 <p class="field-hint login-example">
                     學生帳號是<strong>班級＋座號，共 5 碼</strong>（302 班 15 號 → <code>30215</code>）。
                     <!-- 【暫停】首次登入強制改密碼：原本這句後面是「登入後要先設定自己的新密碼，之後就用新密碼登入。」 -->
-                    <strong>學校給的密碼跟帳號一樣</strong>（也是 <code>30215</code>）。
                     家長用註冊時的 Email 登入。
                 </p>
                 <button data-action="handleLogin" class="auth-btn">登入</button>
                 <p id="loginError" class="error-message"></p>
                 <!-- 【暫停】首次登入強制改密碼：原本是「忘記密碼請找管理員重設；重設後第一次登入，一樣要先設定新密碼。」 -->
-                <p class="field-hint">忘記密碼請找管理員重設。</p>
+                <p class="field-hint">第一次登入的密碼請問老師；忘記密碼請找管理員重設。</p>
             </div>
 
             <!-- 第一次登入（或被管理員重設後）：先把學校發的密碼換成自己的，才進得去 -->
@@ -231,9 +230,13 @@
             班排、校排、家長簽到都是本週獲得的幣（花掉不會掉名次）。</span>
     </div>
 
-    <!-- 家長的話：家長簽到時寫給孩子的話，最近 7 天（app.js 的 loadParentMessages）。沒有就整張不顯示 -->
+    <!-- 家長的話：家長簽到時寫給孩子的話，這裡放最近 7 天，全部在右上角的「歷史」（app.js 的 loadParentMessages）。
+         從來沒有留言就整張不顯示 -->
     <div class="task parent-msg hidden" id="parentMsgCard">
-        <h2 id="parentMsgTitle">💌 家長的話</h2>
+        <div class="parent-msg-head">
+            <h2 id="parentMsgTitle">💌 家長的話</h2>
+            <button type="button" class="secondary-btn small" data-action="openParentHistory" aria-label="歷史：看所有家長的話">🕘 歷史</button>
+        </div>
         <div id="parentMsgList"></div>
     </div>
 
@@ -393,7 +396,7 @@
 
     <h2>🌱 碳排量</h2>
 
-    <p class="field-hint">剩食造成的碳排：人均剩食克數 × 2.5 ＝ 二氧化碳當量（g CO₂e）。
+    <p class="field-hint">剩食造成的碳排：人均剩食克數 × 2.06 ＝ 二氧化碳當量（g CO₂e）。
         比上學期少剩多少，就少排多少——那就是我們的減碳量。</p>
 
     <div class="trend-tabs">
@@ -402,6 +405,9 @@
     </div>
 
     <div id="carbonToday" class="trend-today"></div>
+
+    <!-- 碳排量換算種幾棵樹：跟著選到的班與期間（見 app.js 的 renderCarbonTree） -->
+    <div id="carbonTree" class="tree-box"></div>
 
     <div id="carbonBars" class="sbar-chart">載入中...</div>
 
@@ -690,14 +696,13 @@
                 </label>
                 <label>登入帳號 <input type="text" id="newUserAccount" placeholder="例如 stu302-05"></label>
                 <label>姓名 <input type="text" id="newUserName" placeholder="例如 林小美"></label>
-                <label>初始密碼 <input type="text" id="newUserPassword" placeholder="學生可跟帳號一樣" autocomplete="off" maxlength="64"></label>
+                <label>初始密碼 <input type="text" id="newUserPassword" placeholder="必填" autocomplete="off" maxlength="64"></label>
                 <label id="newUserClassField">班級 <select id="newUserClass"></select></label>
                 <label id="newUserSeatField">座號 <input type="text" id="newUserSeat" placeholder="例如 05"></label>
                 <button data-action="createUserByAdmin">建立帳號</button>
                 <p class="field-hint">
                     <!-- 【暫停】首次登入強制改密碼：原本開頭是「初始密碼第一次登入時要換成自己的。」 -->
-                    學生可以用學校的預設（班級＋座號，跟帳號一樣）；
-                    老師、技術員、管理員至少 8 個字元，不能跟帳號一樣。
+                    老師、技術員、管理員的密碼至少 8 個字元，不能跟帳號一樣。
                     家長請由家長自行註冊（要驗證孩子資料）；建立後可以在家長的操作面板改綁定。
                 </p>
                 <p id="newUserResult" class="verify-result"></p>
@@ -812,7 +817,7 @@
                     從 Google 試算表抓取學號、密碼、班級、座號、姓名、性別、年齡、身高、體重（Gmail 選填），
                     並自動計算 BMI 後存入。以 <strong>學號</strong> 認人，學號就是學生的登入帳號。
                     <!-- 【暫停】首次登入強制改密碼：原本這兩句還有「學生第一次登入時要換成自己的」「下次登入要再換一次」 -->
-                    密碼欄填學校發的初始密碼（預設是班級＋座號，跟學號一樣）。
+                    密碼欄填學校發的初始密碼。
                     密碼只在新建帳號、或表上那一格有改時才會寫入（等於重設密碼，該生其他裝置會被登出）。
                     不會動到幣、角色，也不會動到試算表裡沒有的學生。
                 </p>
@@ -1120,7 +1125,7 @@
                   placeholder="例如：今天的青菜也要吃完喔，加油！"></textarea>
 
         <p class="field-hint">
-            寫完才能完成簽到，<strong>孩子登入後會在首頁的「家長的話」看到</strong>。<span id="parentCommentCount">0</span>/200 字，至少 5 個字。
+            寫完才能完成簽到，<strong>孩子登入後會在首頁的「家長的話」看到</strong>，以前寫的也找得到。<span id="parentCommentCount">0</span>/200 字，至少 5 個字。
         </p>
 
         <button data-action="parentSignIn" id="parentSignInBtn">今日簽到</button>
@@ -1194,6 +1199,33 @@
         <div class="about-prompt-actions">
             <a class="about-prompt-go" href="about.html" id="aboutPromptGo">去看看「關於我們」</a>
             <button type="button" class="about-prompt-later" data-action="dismissAboutPrompt" id="aboutPromptLater">下次再說</button>
+        </div>
+    </div>
+</div>
+
+<!-- 12 歲 BMI 標準表：從首頁「建議攝取」打開（見 app.js openBmiTable） -->
+<div id="bmiTable" class="about-prompt hidden" role="dialog" aria-modal="true" aria-labelledby="bmiTableTitle">
+    <div class="about-prompt-backdrop" data-action="closeBmiTable"></div>
+    <div class="about-prompt-card bmi-table-card">
+        <h3 id="bmiTableTitle">📋 12 歲 BMI 標準表</h3>
+        <div id="bmiTableBody"></div>
+        <p class="field-hint">資料來源：衛生福利部 102 年 6 月 11 日公布。官方表另外分出「肥胖」，系統一起算在過重。
+            <a href="https://www.hpa.gov.tw/Pages/Detail.aspx?nodeid=542&amp;pid=9547" target="_blank" rel="noopener" id="bmiTableSource">看國民健康署的完整表（各年齡）</a></p>
+        <div class="about-prompt-actions">
+            <button type="button" data-action="closeBmiTable" id="bmiTableClose">關閉</button>
+        </div>
+    </div>
+</div>
+
+<!-- 家長的話的歷史（學生首頁「家長的話」右上角） -->
+<div id="parentHistory" class="about-prompt hidden" role="dialog" aria-modal="true" aria-labelledby="parentHistoryTitle">
+    <div class="about-prompt-backdrop" data-action="closeParentHistory"></div>
+    <div class="about-prompt-card parent-history-card">
+        <h3 id="parentHistoryTitle">💌 家長的話：歷史</h3>
+        <div id="parentHistoryList" class="parent-history-list" tabindex="0" role="region" aria-label="所有家長的話"></div>
+        <div class="about-prompt-actions">
+            <button type="button" class="secondary-btn hidden" data-action="olderParentHistory" id="parentHistoryOlder">看更早的</button>
+            <button type="button" data-action="closeParentHistory" id="parentHistoryClose">關閉</button>
         </div>
     </div>
 </div>

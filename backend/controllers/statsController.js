@@ -17,7 +17,7 @@
  *  供排菜參考（資料來自 dish_leftovers，細到每班每菜品）。
  *
  *  GET /api/stats/grade?range=week|month&grade=   同年級各班比較（首頁的三張長條圖都用這支）
- *  · 每班一根：人均剩食克數、減碳量（人均剩食 × 2.5）、光盤率，都是期間內每天的值取平均；
+ *  · 每班一根：人均剩食克數、碳排量（人均剩食 × STATS.co2ePerGram）、光盤率，都是期間內每天的值取平均；
  *    最後一根是年級平均（各班平均再平均，每班一票）。另附每班每天的值，點一班看折線。
  *  · 學生、老師只能看自己的年級；管理員可以指定年級。
  *  · 各班的數字只是班級彙總，沒有任何個人資料。
@@ -431,6 +431,8 @@ const getGradeStats = async (req, res) => {
       const detail = dates.map((date) => clean.byClassDay.get(`${c.id}|${date}`) || null);
       const rate = detail.map((x) => cleanPct(x, n));
       const loAvg = mean1(present(lo));
+      // 全班合計（只加有完成紀錄、算得出人均的日子）：碳排量換算種幾棵樹用
+      const totalG = dates.reduce((sum, date, i) => (lo[i] === null ? sum : sum + (leftovers.get(`${c.id}|${date}`) || 0)), 0);
       const ts = sessions.get(`${c.id}|${dates[last]}`);
       return {
         classId: c.id,
@@ -438,7 +440,7 @@ const getGradeStats = async (req, res) => {
         shortLabel: canonicalClassName(c.grade, c.name) || c.id,
         mine: Boolean(mine) && c.id === mine.id,
         size: n,
-        leftover: { daily: lo, avg: loAvg, days: present(lo).length },
+        leftover: { daily: lo, avg: loAvg, days: present(lo).length, totalG: present(lo).length ? round(totalG, 1) : null },
         carbon: { daily: lo.map(co2), avg: co2(loAvg) },
         clean: { daily: rate, avg: mean(present(rate)), days: present(rate).length, detail },
         today: {
@@ -486,6 +488,7 @@ const getGradeStats = async (req, res) => {
       gradeLabel: grade ? `${grade} 年級` : null,
       grades: isAdmin ? grades : undefined,
       co2ePerGram: STATS.co2ePerGram,
+      treeKgCo2e: STATS.treeKgCo2e,
       benchmark,
       myClassId: rows.some((r) => r.mine) ? mine.id : null,
       classes: rows,
